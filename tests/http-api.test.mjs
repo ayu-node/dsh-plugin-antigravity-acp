@@ -307,3 +307,82 @@ test('多账号切换保活常驻连接并按账号缓存模型目录，切回�
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('重启后从磁盘持久化模型目录 0ms 秒显模型列表并在后台静默刷新，退出登录自动清理', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-catalog-swr-'));
+  try {
+    const profileDir = join(tmp, 'profile');
+    const store1 = new AntigravityAccountStore({ baseDir: tmp, defaultProfileDir: profileDir });
+    store1.setAuthMeta({ authenticated: true, tierName: 'Google AI Pro' });
+
+    const fakeMgr1 = {
+      profileDir,
+      async fetchCatalog() {
+        return {
+          models: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }],
+          configOptions: [
+            { id: 'model', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+            { id: 'thought_level', options: [{ value: 'high', name: 'High' }] },
+          ],
+        };
+      },
+      resetStreamClient() {},
+    };
+    const adapter1 = new AntigravityLlmAdapter(fakeMgr1, { accountStore: store1 });
+    const firstList = await adapter1.listModels('antigravity-acp');
+    assert.equal(firstList.length, 1);
+
+    // 模拟 DSH 重启后的全新 store2 与 adapter2：listModels 应 0ms 返回磁盘缓存，不阻塞等待慢速 fetchCatalog
+    const store2 = new AntigravityAccountStore({ baseDir: tmp, defaultProfileDir: profileDir });
+    let bgCalled = false;
+    let refreshedNotified = false;
+    const fakeMgr2 = {
+      profileDir,
+      async fetchCatalog() {
+        bgCalled = true;
+        await new Promise((r) => setTimeout(r, 80));
+        return {
+          models: [
+            { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+            { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+          ],
+          configOptions: [
+            {
+              id: 'model',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+              ],
+            },
+          ],
+        };
+      },
+      resetStreamClient() {},
+    };
+    const adapter2 = new AntigravityLlmAdapter(fakeMgr2, {
+      accountStore: store2,
+      onCatalogRefreshed: () => {
+        refreshedNotified = true;
+      },
+    });
+
+    const t0 = performance.now();
+    const instant = await adapter2.listModels('antigravity-acp');
+    const elapsedMs = performance.now() - t0;
+    assert.equal(instant.length, 1);
+    assert.equal(instant[0].id, 'gemini-4-neon');
+    assert.ok(elapsedMs < 30, `重启首帧应 0ms 级别返回，实际 ${elapsedMs}ms`);
+
+    // 等待后台静默刷新完成，应更新到 2 个模型并触发回调
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(bgCalled, true);
+    assert.equal(refreshedNotified, true);
+    assert.equal(adapter2.cachedModels.length, 2);
+
+    // 退出登录应自动清空磁盘缓存模型
+    store2.setAuthMeta({ authenticated: false, tierName: '' });
+    assert.equal(store2.getCachedCatalog(), undefined);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
