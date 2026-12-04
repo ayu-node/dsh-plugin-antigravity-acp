@@ -36,5 +36,23 @@
       ]
     }
   },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "antigravity",
+    "acp",
+    "gemini",
+    "agy-fast"
+  ],
+  "author": "ayu",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp.git"
+  },
+  "homepage": "https://github.com/ayu-node/dsh-plugin-antigravity-acp#readme",
+  "bugs": {
+    "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp/issues"
+  },
   "license": "MIT"
 }

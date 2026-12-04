@@ -27,11 +27,14 @@
 
 ## 安装方式
 
-### 在 DSH CLI / Profile 中安装
+### 方式一：通过 DSH CLI 一键安装（推荐）
 ```bash
-dsh plugin --profile desktop add <你的 GitHub 仓库地址或本地路径>
+dsh plugin --profile desktop add github:ayu-node/dsh-plugin-antigravity-acp
 ```
-或直接将本仓库链接到 DSH profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），重启 DSH Desktop 即可在 **设置 -> Antigravity ACP** 中使用。
+安装完成后重启 DSH Desktop，打开 **设置 -> Antigravity ACP** 即可完成官方 CLI 安装与 Google 账号登录。
+
+### 方式二：手动链接本地仓库
+将本仓库链接到 DSH profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），重启 DSH Desktop 即可在 **设置 -> Antigravity ACP** 中使用。
 
 ## 本地测试
 
