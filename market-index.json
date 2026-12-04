@@ -66,11 +66,11 @@
       "versions": [
         {
           "version": "0.7.0",
-          "publishTimestamp": 1796368896,
+          "publishTimestamp": 1796370146,
           "source": {
             "type": "git",
             "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp",
-            "commit": "6d8bece788630914668e74f33e725b8fab6ca15d"
+            "commit": "23d6056df43f213572b97fc3e9044598f82e4e99"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.2"
