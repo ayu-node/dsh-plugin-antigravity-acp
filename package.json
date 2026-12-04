@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-antigravity-acp",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "通过官方 Antigravity CLI (agy acp) 将 Google Antigravity 原生接入 DeepSeek Harness (DSH)，内置多账号管理、官方 CLI 一键安装与 agy-fast 批量加速工具。",
   "type": "module",
   "main": "./lib/index.js",
