@@ -531,6 +531,27 @@ test('AntigravityLlmAdapter 遇到无法修复的损坏工具标签时在同一�
   assert.equal(events.some((e) => e.type === 'text-delta' && e.text.includes('BROKEN_JSON')), false);
 });
 
+test('损坏工具标签后紧跟正文时原样冲刷不吞字且不误触发静默重试', async () => {
+  let attempt = 0;
+  const fakeManager = {
+    async *streamTurn({ toolTag }) {
+      attempt += 1;
+      yield { kind: 'text', text: `<${toolTag}>{BROKEN}</${toolTag}>后续说明` };
+    },
+  };
+  const adapter = new AntigravityLlmAdapter(fakeManager);
+  const texts = [];
+  for await (const evt of adapter.stream({
+    tools: [{ name: 'read_file', description: 'read', parameters: {} }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: '测试' }] }],
+  })) {
+    if (evt.type === 'text-delta') texts.push(evt.text);
+  }
+  assert.equal(attempt, 1);
+  assert.match(texts.join(''), /\{BROKEN\}/);
+  assert.match(texts.join(''), /后续说明/);
+});
+
 test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与预热会话精准消费', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-warm-'));
   try {
