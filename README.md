@@ -27,21 +27,25 @@
 
 ## 安装方式
 
-### 方式一：通过 DSH 插件市场图形化一键安装（推荐）
+### 方式一：在 DSH Desktop 图形界面一键安装（最简单，零命令行）
+1. 打开 DSH Desktop **插件 → 添加插件**。
+2. 输入包名 **`dsh-plugin-antigravity-acp`**，点击 **安装** 并启用。
+3. 重启后打开 **设置 -> Antigravity ACP**，即可一键安装官方 CLI 并登录 Google 账号。
+
+### 方式二：通过 DSH CLI 一键安装（npm 秒装）
+```bash
+dsh plugin --profile desktop add dsh-plugin-antigravity-acp
+```
+
+### 方式三：通过 DSH 插件市场索引源安装
 1. 在 DSH Desktop 打开 **插件 → 实验性插件**，开启 **自定义插件索引**。
 2. 切换到 **发现** 标签页，点击 **添加索引源**，填入以下地址：
    ```text
    https://raw.githubusercontent.com/ayu-node/dsh-plugin-antigravity-acp/main/market-index.json
    ```
-3. 搜索 **Antigravity ACP** 并点击 **安装**，重启后在 **设置 -> Antigravity ACP** 中即可一键安装官方 CLI 并登录 Google 账号。
+3. 搜索 **Antigravity ACP** 并点击 **安装**。
 
-### 方式二：通过 DSH CLI 一键安装
-```bash
-dsh plugin --profile desktop add github:ayu-node/dsh-plugin-antigravity-acp
-```
-安装完成后重启 DSH Desktop，打开 **设置 -> Antigravity ACP** 即可完成官方 CLI 安装与 Google 账号登录。
-
-### 方式三：手动链接本地仓库
+### 方式四：手动链接本地仓库
 将本仓库链接到 DSH profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），重启 DSH Desktop 即可在 **设置 -> Antigravity ACP** 中使用。
 
 ## 本地测试

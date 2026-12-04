@@ -48,7 +48,7 @@
   "author": "ayu",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp.git"
+    "url": "git+https://github.com/ayu-node/dsh-plugin-antigravity-acp.git"
   },
   "homepage": "https://github.com/ayu-node/dsh-plugin-antigravity-acp#readme",
   "bugs": {
