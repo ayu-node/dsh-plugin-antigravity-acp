@@ -112,12 +112,12 @@ test('AntigravityLlmAdapter 产出标准 DSH reasoning + text + tool-call + fini
         ],
       };
     },
-    async *streamTurn() {
+    async *streamTurn({ toolTag }) {
       yield { kind: 'thought', text: '先分析编排步骤。' };
       yield { kind: 'text', text: '准备创建团队：' };
       yield {
         kind: 'text',
-        text: '<dsh_tool_call>{"name":"agent_teams_create","arguments":{"name":"demo"}}</dsh_tool_call>',
+        text: `<${toolTag}>{"name":"agent_teams_create","arguments":{"name":"demo"}}</${toolTag}>`,
       };
     },
   };
@@ -472,15 +472,13 @@ test('computeSystemToolsHash 对动态时间戳做归一化，分钟跳变不破
   assert.notEqual(h1, h3);
 });
 
-test('ToolCallStreamParser 忽略 Markdown 代码块内的示例标签，并容错修复尾逗号与裸换行 JSON', () => {
-  const parser = new ToolCallStreamParser(['read_file']);
+test('动态防碰撞标签屏蔽固定示例碰撞，同时保留尾逗号与裸换行 0ms 容错', () => {
+  const parser = new ToolCallStreamParser(['read_file'], { toolTag: 'dsh_call_a7f2' });
   const sample = [
-    '下面是一个示例：',
-    '```xml',
+    '文档里的旧示例：',
     '<dsh_tool_call>{"name":"read_file","arguments":{"path":"example.txt"}}</dsh_tool_call>',
-    '```',
     '现在执行真实调用：',
-    '<dsh_tool_call>{"name":"read_file","arguments":{"path":"real.txt",\n"note":"第一行\n第二行",}}</dsh_tool_call>',
+    '<dsh_call_a7f2>{"name":"read_file","arguments":{"path":"real.txt",\n"note":"第一行\n第二行",}}</dsh_call_a7f2>',
   ].join('\n');
 
   const events = [...parser.push(sample), ...parser.flush()];
@@ -494,6 +492,42 @@ test('ToolCallStreamParser 忽略 Markdown 代码块内的示例标签，并容�
   assert.equal(args.note, '第一行\n第二行');
   assert.match(texts, /example\.txt/);
   assert.equal(MAX_TOOL_RESULT_CHARS, 200000);
+});
+
+test('AntigravityLlmAdapter 遇到无法修复的损坏工具标签时在同一热会话静默纠错重试 1 次', async () => {
+  let attempt = 0;
+  const fakeEntry = { sessionId: 'sess-heal-1', busy: false };
+  const fakeManager = {
+    async *streamTurn({ toolTag, onSessionEntry, prompt }) {
+      attempt += 1;
+      onSessionEntry?.(fakeEntry);
+      if (attempt === 1) {
+        yield { kind: 'text', text: `<${toolTag}>{"name":"read_file", BROKEN_JSON</${toolTag}>` };
+        return;
+      }
+      assert.match(prompt, /JSON 格式无效/);
+      yield {
+        kind: 'text',
+        text: `<${toolTag}>{"name":"read_file","arguments":{"path":"fixed.txt"}}</${toolTag}>`,
+      };
+    },
+  };
+
+  const adapter = new AntigravityLlmAdapter(fakeManager);
+  const events = [];
+  for await (const evt of adapter.stream({
+    tools: [{ name: 'read_file', description: 'read', parameters: {} }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: '读 fixed.txt' }] }],
+  })) {
+    events.push(evt);
+  }
+
+  assert.equal(attempt, 2);
+  const tc = events.find((e) => e.type === 'tool-call-delta');
+  assert.ok(tc);
+  assert.equal(tc.name, 'read_file');
+  assert.equal(tc.argumentsDelta, '{"path":"fixed.txt"}');
+  assert.equal(events.some((e) => e.type === 'text-delta' && e.text.includes('BROKEN_JSON')), false);
 });
 
 test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与预热会话精准消费', () => {
