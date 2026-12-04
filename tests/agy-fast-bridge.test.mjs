@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgyFastBridge, locateAgyFastServer } from '../lib/agy-fast-bridge.js';
+import { registerAgyFastTools } from '../lib/agy-fast-tools.js';
+import { officialCliTarget, parseOfficialCliManifest } from '../lib/agy-binary.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('locateAgyFastServer 能自动发现内置或本机 agy-fast MCP Server', () => {
+  const found = locateAgyFastServer();
+  assert.ok(found, '应能发现 agy-fast mcp-server.mjs');
+  assert.ok(['config', 'local', 'bundled'].includes(found.source));
+});
+
+test('5 个 agy_fast_* 工具全部符合 DSH 严格标准 JSON Schema', () => {
+  const tools = [];
+  registerAgyFastTools({ tools: { register: (t) => tools.push(t) } }, {});
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    [
+      'agy_fast_batch_search',
+      'agy_fast_apply_edits',
+      'agy_fast_quick_outline',
+      'agy_fast_read_slices',
+      'agy_fast_run_checks',
+    ],
+  );
+
+  function checkSchema(node, path) {
+    if (!node || typeof node !== 'object') return;
+    if ('required' in node && node.type !== 'object') {
+      throw new Error(`Invalid required on non-object at ${path}`);
+    }
+    if (node.type === 'object' && node.required !== undefined && !Array.isArray(node.required)) {
+      throw new Error(`required must be array at ${path}`);
+    }
+    if (node.properties) {
+      for (const [k, v] of Object.entries(node.properties)) checkSchema(v, `${path}.properties.${k}`);
+    }
+    if (node.items) checkSchema(node.items, `${path}.items`);
+  }
+
+  for (const t of tools) {
+    checkSchema(t.parameters, `${t.name}.parameters`);
+    checkSchema(t.output.schema, `${t.name}.output.schema`);
+  }
+});
+
+test('真实调用内置 vendor/agy-fast/mcp-server.mjs 执行 quick_outline', async () => {
+  const bundledPath = join(ROOT, 'vendor', 'agy-fast', 'mcp-server.mjs');
+  const bridge = new AgyFastBridge({ serverPath: bundledPath, enabled: true });
+  try {
+    const res = await bridge.callTool('quick_outline', {
+      cwd: ROOT,
+      paths: ['lib/accounts.js'],
+    });
+    assert.equal(res.isError, false);
+    assert.match(res.text, /AntigravityAccountStore/);
+    assert.equal(bridge.getStatus().callCount, 1);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test('官方 CLI 发布清单校验仅接受官方 GCS 源与合法 SHA-512', () => {
+  assert.equal(officialCliTarget('win32', 'x64'), 'windows_amd64');
+  assert.equal(officialCliTarget('darwin', 'arm64'), 'darwin_arm64');
+  assert.equal(officialCliTarget('linux', 'x64'), 'linux_amd64');
+
+  const validSha = 'a'.repeat(128);
+  const ok = parseOfficialCliManifest(
+    {
+      version: '1.5.20',
+      url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-123/windows-x64/cli_windows_x64.exe',
+      sha512: validSha,
+    },
+    'win32',
+    'x64',
+  );
+  assert.ok(ok);
+  assert.equal(ok.version, '1.5.20');
+  assert.equal(ok.executableName, 'agy.exe');
+
+  // 非官方 URL 必须拒绝
+  const evil = parseOfficialCliManifest({
+    version: '1.5.20',
+    url: 'https://evil.example.com/agy.exe',
+    sha512: validSha,
+  });
+  assert.equal(evil, undefined);
+});

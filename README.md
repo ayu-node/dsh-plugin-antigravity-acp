@@ -1,0 +1,43 @@
+# dsh-plugin-antigravity-acp (v0.6.2)
+
+通过 Google 官方 **Antigravity CLI (`agy acp`)** 标准 **ACP（Agent Client Protocol）** 协议，将 Google Antigravity 原生接入 **DeepSeek Harness (DSH)**，并内置 **`agy-fast`** 批量加速工具。
+
+**零命令、开箱即用、跨平台（Windows / macOS / Linux）**：安装插件后，所有操作均在 DSH **设置 -> Antigravity ACP** 图形界面中点击完成。
+
+## 核心特性
+
+1. **100% 合规、零封号风险**
+   - 不内置任何 OAuth Client ID，不抓包、不提取或反代任何客户端私有 Token。
+   - 全部 Google 账号认证与推理均运行在 Google 官方签名的 `agy acp` 进程内，使用完全隔离的独立 Profile 目录。
+2. **纯图形化设置页（`设置 -> Antigravity ACP`）**
+   - **安装官方 CLI**：一键从 Google 官方公开 CDN 下载并校验 SHA-512 安装官方 `agy`（无需手动装 CLI）。
+   - **多 Google 账号管理**：支持新增多个独立隔离账号、一键切换使用、直显每个账号的套餐等级（如 `Google AI Pro`）与今日 Token 用量。
+   - **模型列表**：可视化查看账号下所有主模型（`Gemini 4 Neon`、`Gemini 4 Carbon`、`Claude Opus 5.5` 等）与 Thinking Level 档位。
+   - **连接与高级**：查看常驻进程与多轮会话缓存命中统计，一键启停 `agy-fast` 批量加速工具。
+3. **DSH 原生状态栏统计 + 底部用量胶囊**
+   - 完整透传官方 `agy acp` 逐轮精确 Token 用量，原生点亮 DSH 底部状态栏的 **`tok/s`、`总 Token · 缓存命中 %`、`◯ 上下文占比环`**。
+   - 在对话底部状态栏新增轻量「**账号套餐 + 今日用量**」胶囊（仅在选中 `antigravity-acp` 模型时显示，切到其他供应商自动隐藏），点击可查看当前账号今日/累计明细并支持清零统计。
+4. **DSH 原生模型选择器 + 高缓存命中 + 多模态看图 + 复杂编排**
+   - 通过官方原生 `session/new._meta.antigravity.systemPrompt.append` 注入宿主协议，历史与最新轮次清晰隔离，图片附件精确限定于当前轮次。
+   - 支持多轮热 ACP Session 增量复用（动态时间戳归一化保护 KV Cache 命中率）与热会话过期无感自动重建。
+   - 支持原生图片附件多模态看图、DSH 复杂多轮工具编排，以及配额限流/网络异常的友好中文提示。
+5. **内置 `agy-fast` 批量加速工具（开箱即用）**
+   - 内置 5 个批量加速工具（`agy_fast_batch_search`、`agy_fast_apply_edits`、`agy_fast_quick_outline`、`agy_fast_read_slices`、`agy_fast_run_checks`），所有 DSH 模型均可调用，显著减少多轮搜索、编辑与检查耗时。
+
+## 安装方式
+
+### 在 DSH CLI / Profile 中安装
+```bash
+dsh plugin --profile desktop add <你的 GitHub 仓库地址或本地路径>
+```
+或直接将本仓库链接到 DSH profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），重启 DSH Desktop 即可在 **设置 -> Antigravity ACP** 中使用。
+
+## 本地测试
+
+```bash
+npm test
+```
+
+## 开源致谢
+
+- 内置的 `vendor/agy-fast/mcp-server.mjs` 来自开源项目 [INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)（MIT License，版权归原作者 inkwhite 所有，原许可证保留于 `vendor/agy-fast/LICENSE`）。

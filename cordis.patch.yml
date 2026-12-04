@@ -1,0 +1,6 @@
+# dsh-plugin-antigravity-acp 挂载补丁：
+# 将 Antigravity ACP 子 Agent 工具、/agy 斜杠命令与系统提示词注入到 DSH profile 中。
+- insert:
+    - id: antigravity-acp
+      name: dsh-plugin-antigravity-acp
+      config: {}
