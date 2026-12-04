@@ -6,9 +6,10 @@
 
 ## 核心特性
 
-1. **100% 合规、零封号风险**
-   - 不内置任何 OAuth Client ID，不抓包、不提取或反代任何客户端私有 Token。
-   - 全部 Google 账号认证与推理均运行在 Google 官方签名的 `agy acp` 进程内，使用完全隔离的独立 Profile 目录。
+1. **基于官方 ACP 协议与隔离凭据设计**
+   - 不内置任何第三方 OAuth Client ID，不抓包、不提取或反代任何客户端私有 Token。
+   - 全部 Google 账号认证与推理均由 Google 官方签名的 `agy acp` 进程本地执行，并使用独立隔离的 Profile 目录。
+   - *说明：本项目为社区第三方集成插件，使用前请自行遵守 Google Antigravity 服务条款与使用配额政策。*
 2. **纯图形化设置页（`设置 -> Antigravity ACP`）**
    - **安装官方 CLI**：一键从 Google 官方公开 CDN 下载并校验 SHA-512 安装官方 `agy`（无需手动装 CLI）。
    - **多 Google 账号管理**：支持新增多个独立隔离账号、一键切换使用、直显每个账号的套餐等级（如 `Google AI Pro`）与今日 Token 用量。
