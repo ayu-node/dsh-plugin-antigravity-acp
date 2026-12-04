@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "title": {
+    "en": "ayu-node DSH Plugins",
+    "zh": "ayu-node DSH 插件索引"
+  },
+  "description": {
+    "en": "Community plugins for DeepSeek Harness (DSH).",
+    "zh": "适用于 DeepSeek Harness (DSH) 的社区扩展插件。"
+  },
+  "metadata": {
+    "categories": {
+      "providers": {
+        "title": {
+          "en": "Model Providers",
+          "zh": "模型供应商"
+        }
+      }
+    },
+    "labels": {
+      "antigravity": {
+        "title": {
+          "en": "Antigravity",
+          "zh": "Antigravity"
+        }
+      },
+      "acp": {
+        "title": {
+          "en": "ACP",
+          "zh": "ACP 协议"
+        }
+      },
+      "agy-fast": {
+        "title": {
+          "en": "agy-fast",
+          "zh": "批量加速"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-plugin-antigravity-acp",
+      "title": {
+        "en": "Antigravity ACP",
+        "zh": "Antigravity ACP"
+      },
+      "description": {
+        "en": "Connect Google Antigravity models to DeepSeek Harness via official agy acp, with GUI multi-account management, native status bar metrics, and built-in agy-fast batch tools.",
+        "zh": "通过官方 Antigravity CLI (agy acp) 将 Google Antigravity 原生接入 DSH，支持图形化多账号管理、原生状态栏用量统计与内置 agy-fast 批量加速工具。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzYyN0VGRiIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0E4NTVGNyIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE2IiBmaWxsPSJ1cmwoI2cpIi8+PHBhdGggZD0iTTMyIDE0TDQ4IDQ4aC03LjVsLTMuNC03LjZIMjYuOUwyMy41IDQ4SDE2TDMyIDE0em0wIDEzLjRMMjkuMyAzNGg1LjRMMzIgMjcuNHoiIGZpbGw9IiNmZmYiLz48L3N2Zz4=",
+      "author": "ayu",
+      "homepage": "https://github.com/ayu-node/dsh-plugin-antigravity-acp#readme",
+      "repository": {
+        "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp"
+      },
+      "metadata": {
+        "category": "providers",
+        "labels": [
+          "antigravity",
+          "acp",
+          "agy-fast"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.7.0",
+          "publishTimestamp": 1796368896,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp",
+            "commit": "6d8bece788630914668e74f33e725b8fab6ca15d"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}
