@@ -590,6 +590,25 @@ test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与
     const taken = m2._takePrewarmedSession({ systemToolsHash: 'sys-h1', cwd: tmp });
     assert.equal(taken?.sessionId, 'prewarm-1');
     assert.equal(m2._takePrewarmedSession({ systemToolsHash: 'sys-h1', cwd: tmp }), undefined);
+
+    // 相同前缀长度时，优先命中当前内存活跃会话（!needsResume）而非旧磁盘会话
+    m2.warmSessions.set('sess-active-new', {
+      sessionId: 'sess-active-new',
+      systemToolsHash: 'sys-h1',
+      messageHashes: ['m1'],
+      lastUsedAt: Date.now() + 1000,
+      busy: false,
+      needsResume: false,
+    });
+    const picked = m2.matchWarmSession({
+      systemToolsHash: 'sys-h1',
+      messageHashes: ['m1', 'm2'],
+      messages: [
+        { role: 'user', content: '你好' },
+        { role: 'user', content: '1+1' },
+      ],
+    });
+    assert.equal(picked?.entry?.sessionId, 'sess-active-new');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
