@@ -502,6 +502,7 @@ test('AntigravityLlmAdapter 遇到无法修复的损坏工具标签时在同一�
       attempt += 1;
       onSessionEntry?.(fakeEntry);
       if (attempt === 1) {
+        yield { kind: 'thought', text: '先思考怎么读这个文件。' };
         yield { kind: 'text', text: `<${toolTag}>{"name":"read_file", BROKEN_JSON</${toolTag}>` };
         return;
       }
