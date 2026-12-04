@@ -4,7 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AntigravityAccountStore } from '../lib/accounts.js';
-import { formatFriendlyAcpError, normalizeAcpUsage, parseSessionUpdate } from '../lib/acp-client.js';
+import {
+  AntigravitySessionManager,
+  formatFriendlyAcpError,
+  normalizeAcpUsage,
+  parseSessionUpdate,
+} from '../lib/acp-client.js';
 import { AntigravityLlmAdapter } from '../lib/llm-adapter.js';
 import { buildStatusSnapshot, registerAntigravityHttpApi } from '../lib/http-api.js';
 
@@ -234,4 +239,71 @@ test('formatFriendlyAcpError 将限流、未登录与网络异常翻译为友好
   assert.match(formatFriendlyAcpError(-32000, 'Authentication required'), /未登录或授权已过期/);
   assert.match(formatFriendlyAcpError('NET', 'ETIMEDOUT connecting to proxy'), /检查本地网络或代理/);
   assert.match(formatFriendlyAcpError(-32603, 'unexpected boom'), /ACP 错误 \[-32603\]/);
+});
+
+test('多账号切换保活常驻连接并按账号缓存模型目录，切回时 0ms 复用', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-pool-'));
+  try {
+    const dirA = join(tmp, 'profile-a');
+    const dirB = join(tmp, 'profile-b');
+    const manager = new AntigravitySessionManager({ profileDir: dirA, disablePrewarm: true });
+
+    let closedA = false;
+    const fakeClientA = {
+      closed: false,
+      close() {
+        closedA = true;
+        this.closed = true;
+      },
+    };
+    manager.streamClient = fakeClientA;
+    manager.streamClientReady = Promise.resolve();
+    manager.accountTier = 'Google AI Pro';
+    manager.warmSessions.set('sess-a', { sessionId: 'sess-a', systemToolsHash: 'h', messageHashes: ['m1'], lastUsedAt: Date.now(), busy: false });
+
+    // 切到账号 B：账号 A 的常驻进程应被保活而非关闭
+    manager.setProfileDir(dirB);
+    assert.equal(closedA, false);
+    assert.equal(manager.profileDir, dirB);
+    assert.equal(manager.streamClient, undefined);
+
+    // 切回账号 A：0ms 恢复原常驻进程、套餐与热会话
+    manager.setProfileDir(dirA);
+    assert.equal(manager.streamClient, fakeClientA);
+    assert.equal(manager.accountTier, 'Google AI Pro');
+    assert.equal(manager.warmSessions.has('sess-a'), true);
+
+    // 按账号缓存模型目录
+    let fetchCount = 0;
+    manager.fetchCatalog = async () => {
+      fetchCount += 1;
+      return {
+        models: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }],
+        configOptions: [{ id: 'model', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }],
+      };
+    };
+    const adapter = new AntigravityLlmAdapter(manager);
+    const modelsA1 = await adapter.listModels('antigravity-acp');
+    assert.equal(modelsA1.length, 1);
+    assert.equal(fetchCount, 1);
+
+    // 切到 B 再切回 A，应 0ms 复用账号 A 的模型缓存，不再重复 fetchCatalog
+    manager.setProfileDir(dirB);
+    adapter.syncProfile();
+    assert.equal(adapter.cachedModels, undefined);
+
+    manager.setProfileDir(dirA);
+    adapter.syncProfile();
+    assert.equal(adapter.cachedModels?.length, 1);
+    const modelsA2 = await adapter.listModels('antigravity-acp');
+    assert.equal(modelsA2.length, 1);
+    assert.equal(fetchCount, 1);
+
+    // dispose() 应彻底关闭活跃与保活池中的所有进程
+    manager.setProfileDir(dirB);
+    manager.dispose();
+    assert.equal(closedA, true);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
