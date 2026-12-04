@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   buildBridgePrompt,
   buildConversationPrompt,
@@ -467,4 +470,71 @@ test('computeSystemToolsHash 对动态时间戳做归一化，分钟跳变不破
   });
   assert.equal(h1, h2);
   assert.notEqual(h1, h3);
+});
+
+test('ToolCallStreamParser 忽略 Markdown 代码块内的示例标签，并容错修复尾逗号与裸换行 JSON', () => {
+  const parser = new ToolCallStreamParser(['read_file']);
+  const sample = [
+    '下面是一个示例：',
+    '```xml',
+    '<dsh_tool_call>{"name":"read_file","arguments":{"path":"example.txt"}}</dsh_tool_call>',
+    '```',
+    '现在执行真实调用：',
+    '<dsh_tool_call>{"name":"read_file","arguments":{"path":"real.txt",\n"note":"第一行\n第二行",}}</dsh_tool_call>',
+  ].join('\n');
+
+  const events = [...parser.push(sample), ...parser.flush()];
+  const toolCalls = events.filter((e) => e.type === 'tool-call');
+  const texts = events.filter((e) => e.type === 'text').map((e) => e.text).join('');
+
+  assert.equal(toolCalls.length, 1);
+  assert.equal(toolCalls[0].name, 'read_file');
+  const args = JSON.parse(toolCalls[0].arguments);
+  assert.equal(args.path, 'real.txt');
+  assert.equal(args.note, '第一行\n第二行');
+  assert.match(texts, /example\.txt/);
+  assert.equal(MAX_TOOL_RESULT_CHARS, 200000);
+});
+
+test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与预热会话精准消费', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-warm-'));
+  try {
+    const m1 = new AntigravitySessionManager({ profileDir: tmp, disablePrewarm: true });
+    m1.warmSessions.set('sess-persist-1', {
+      sessionId: 'sess-persist-1',
+      systemToolsHash: 'sys-h1',
+      messageHashes: ['m1'],
+      model: 'gemini-4-neon',
+      reasoningEffort: 'low',
+      cwd: tmp,
+      configOptions: [],
+      lastUsedAt: Date.now(),
+      busy: false,
+      needsResume: false,
+    });
+    m1._savePersistedWarmSessions();
+
+    // 模拟 DSH 重启后的新实例：自动从磁盘恢复并标记 needsResume = true
+    const m2 = new AntigravitySessionManager({ profileDir: tmp, disablePrewarm: true });
+    const restored = m2.warmSessions.get('sess-persist-1');
+    assert.ok(restored);
+    assert.equal(restored.needsResume, true);
+    assert.deepEqual(restored.messageHashes, ['m1']);
+
+    // 预热会话仅在 systemToolsHash 与 cwd 完全一致时消费一次
+    m2.prewarmedSession = {
+      sessionId: 'prewarm-1',
+      systemToolsHash: 'sys-h1',
+      cwd: tmp,
+      usedSystemPromptAppend: true,
+      configOptions: [],
+      createdAt: Date.now(),
+    };
+    assert.equal(m2._takePrewarmedSession({ systemToolsHash: 'other', cwd: tmp }), undefined);
+    const taken = m2._takePrewarmedSession({ systemToolsHash: 'sys-h1', cwd: tmp });
+    assert.equal(taken?.sessionId, 'prewarm-1');
+    assert.equal(m2._takePrewarmedSession({ systemToolsHash: 'sys-h1', cwd: tmp }), undefined);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

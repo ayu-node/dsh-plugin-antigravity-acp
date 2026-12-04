@@ -1,4 +1,4 @@
-# dsh-plugin-antigravity-acp (v0.6.2)
+# dsh-plugin-antigravity-acp (v0.7.0)
 
 通过 Google 官方 **Antigravity CLI (`agy acp`)** 标准 **ACP（Agent Client Protocol）** 协议，将 Google Antigravity 原生接入 **DeepSeek Harness (DSH)**，并内置 **`agy-fast`** 批量加速工具。
 
@@ -19,8 +19,8 @@
    - 在对话底部状态栏新增轻量「**账号套餐 + 今日用量**」胶囊（仅在选中 `antigravity-acp` 模型时显示，切到其他供应商自动隐藏），点击可查看当前账号今日/累计明细并支持清零统计。
 4. **DSH 原生模型选择器 + 高缓存命中 + 多模态看图 + 复杂编排**
    - 通过官方原生 `session/new._meta.antigravity.systemPrompt.append` 注入宿主协议，历史与最新轮次清晰隔离，图片附件精确限定于当前轮次。
-   - 支持多轮热 ACP Session 增量复用（动态时间戳归一化保护 KV Cache 命中率）与热会话过期无感自动重建。
-   - 支持原生图片附件多模态看图、DSH 复杂多轮工具编排，以及配额限流/网络异常的友好中文提示。
+   - 支持多轮热 ACP Session 增量复用（动态时间戳归一化保护 KV Cache 命中率）、重启后 `session/resume` 跨进程恢复、新对话后台零消耗空白会话预热与 `--process-per-session` 窗口隔离。
+   - 支持原生图片附件多模态看图、DSH 复杂多轮工具编排（含 Markdown 代码块防误触发与畸形 JSON 容错），以及配额限流/网络异常的友好中文提示。
 5. **内置 `agy-fast` 批量加速工具（开箱即用）**
    - 内置 5 个批量加速工具（`agy_fast_batch_search`、`agy_fast_apply_edits`、`agy_fast_quick_outline`、`agy_fast_read_slices`、`agy_fast_run_checks`），所有 DSH 模型均可调用，显著减少多轮搜索、编辑与检查耗时。
 
