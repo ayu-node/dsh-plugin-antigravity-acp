@@ -700,3 +700,27 @@ test('preResumeLatestWarmSession 飞行期间发出首句应复用该恢复任�
     rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test('_savePrewarmTemplate 仅在落盘成功后写入指纹缓存，避免写盘失败后永久跳过重试', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-reg-prewarm-tpl-'));
+  try {
+    const mgr = new AntigravitySessionManager({ profileDir: sandbox, disablePrewarm: true });
+    const tpl = {
+      systemToolsHash: 'h_tpl_1',
+      systemPromptAppend: 'append',
+      cwd: sandbox,
+      toolTag: 'dsh_call_1234',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'medium',
+    };
+    mgr._savePrewarmTemplate(tpl);
+    // 写入完成前 _lastPrewarmTemplateSerialized 尚未被提前污染
+    assert.equal(mgr._lastPrewarmTemplateSerialized, undefined);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(mgr._lastPrewarmTemplateSerialized);
+    assert.equal(mgr._inFlightPrewarmTemplateKey, undefined);
+    mgr.dispose();
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

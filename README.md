@@ -1,4 +1,4 @@
-# dsh-plugin-antigravity-acp (v0.8.0)
+# dsh-plugin-antigravity-acp (v0.8.1)
 
 通过 Google 官方 **Antigravity CLI (`agy acp`)** 标准 **ACP（Agent Client Protocol）** 协议，将 Google Antigravity 原生接入 **DeepSeek Harness (DSH)**，并内置 **`agy-fast`** 批量加速工具。
 

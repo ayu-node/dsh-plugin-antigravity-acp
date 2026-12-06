@@ -1048,6 +1048,56 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
     assert.equal(preResumeMgr.warmSessions.get('sess-recent')?.needsResume, false);
     assert.equal(preResumeMgr.warmSessions.get('sess-recent')?.busy, false);
     preResumeMgr.dispose();
+
+    // 9. 重启启动即按持久化模板预热首个全新空白会话（消除重启首轮 4~5s newSession 等待）
+    const tplDir = join(tmp, 'prewarm-tpl');
+    const mgrBeforeRestart = new AntigravitySessionManager({ profileDir: tplDir });
+    mgrBeforeRestart._savePrewarmTemplate({
+      systemToolsHash: 'tpl-hash-1',
+      systemPromptAppend: '=== DSH ===',
+      cwd: tmp,
+      toolTag: 'dsh_tool_call_tpl',
+      model: 'gemini-4-neon',
+      reasoningEffort: 'medium',
+      thinkingConfigOptionId: 'thought_level',
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    mgrBeforeRestart.dispose();
+
+    const mgrAfterRestart = new AntigravitySessionManager({ profileDir: tplDir });
+    const prewarmRpcs = [];
+    mgrAfterRestart.streamClient = {
+      closed: false,
+      initResult: { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } },
+      async newSession({ systemPromptAppend }) {
+        prewarmRpcs.push({ op: 'newSession', systemPromptAppend });
+        return {
+          sessionId: 'boot-prewarm-1',
+          configOptions: [
+            { id: 'model', currentValue: 'gemini-4-neon' },
+            { id: 'thought_level', currentValue: 'high' },
+          ],
+        };
+      },
+      async request(method, params) {
+        prewarmRpcs.push({ op: method, params });
+        return {};
+      },
+      close() { this.closed = true; },
+    };
+    assert.equal(mgrAfterRestart.prewarmFromPersistedTemplate(), true);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(mgrAfterRestart.prewarmedSession?.sessionId, 'boot-prewarm-1');
+    assert.equal(mgrAfterRestart.prewarmedSession?.reasoningEffort, 'medium');
+    const takenBoot = mgrAfterRestart._takePrewarmedSession({
+      systemToolsHash: 'tpl-hash-1',
+      cwd: tmp,
+      toolTag: 'dsh_tool_call_tpl',
+    });
+    assert.equal(takenBoot?.sessionId, 'boot-prewarm-1');
+    mgrAfterRestart._clearPrewarmTemplate();
+    assert.equal(mgrAfterRestart.prewarmFromPersistedTemplate(), false);
+    mgrAfterRestart.dispose();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
