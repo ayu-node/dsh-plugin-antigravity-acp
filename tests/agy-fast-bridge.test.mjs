@@ -4,9 +4,26 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgyFastBridge, locateAgyFastServer } from '../lib/agy-fast-bridge.js';
 import { registerAgyFastTools } from '../lib/agy-fast-tools.js';
-import { officialCliTarget, parseOfficialCliManifest } from '../lib/agy-binary.js';
+import { killProcessTree, officialCliTarget, parseOfficialCliManifest } from '../lib/agy-binary.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('Windows taskkill 返回失败时回退到 child.kill', { skip: process.platform !== 'win32' }, async () => {
+  let kills = 0;
+  const child = {
+    pid: 999999999,
+    killed: false,
+    exitCode: null,
+    signalCode: null,
+    kill() { kills += 1; return true; },
+  };
+  killProcessTree(child);
+  const deadline = Date.now() + 3000;
+  while (kills === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(kills, 1);
+});
 
 test('locateAgyFastServer 能自动发现内置或本机 agy-fast MCP Server', () => {
   const found = locateAgyFastServer();

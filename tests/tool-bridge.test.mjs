@@ -209,6 +209,38 @@ test('AntigravityLlmAdapter 空响应时抛出明确错误而非静默结束', a
   }, /空响应/);
 });
 
+test('AntigravityLlmAdapter 仅有思考内容时不标记为成功', async () => {
+  const adapter = new AntigravityLlmAdapter({
+    async *streamTurn() {
+      yield { kind: 'thought', text: '没有找到请求的工具。' };
+    },
+  });
+  const events = [];
+  await assert.rejects(async () => {
+    for await (const event of adapter.stream({ messages: [{ role: 'user', content: '调用工具' }] })) {
+      events.push(event);
+    }
+  }, /未返回可见答复/);
+  assert.ok(events.some((event) => event.type === 'reasoning-delta'));
+  assert.ok(!events.some((event) => event.type === 'finish'));
+});
+
+test('AntigravityLlmAdapter 将分块返回的第三方额度提示作为错误处理', async () => {
+  const adapter = new AntigravityLlmAdapter({
+    async *streamTurn() {
+      yield { kind: 'text', text: '⚠ Third-party quota ' };
+      yield { kind: 'text', text: 'reached. Please switch to Gemini models. Resets in 143h30m22s.' };
+    },
+  });
+  const events = [];
+  await assert.rejects(async () => {
+    for await (const event of adapter.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+      events.push(event);
+    }
+  }, /额度已达上限.*143小时30分22秒/);
+  assert.ok(!events.some((event) => event.type === 'text-delta' || event.type === 'finish'));
+});
+
 test('超长单条 tool-result 自动截断保护并保留首尾', () => {
   const huge = 'A'.repeat(MAX_TOOL_RESULT_CHARS + 5000) + 'TAIL_MARKER';
   const prompt = buildBridgePrompt({
@@ -246,7 +278,7 @@ test('工具 Schema 精简不会误删名为 title 的真实参数', () => {
     ],
     messages: [{ role: 'user', content: '新建一篇文档' }],
   });
-  assert.match(prompt, /"title":\{"type":"string"/);
+  assert.match(prompt, /create_doc\(\{ title: string/);
   assert.doesNotMatch(prompt, /CreateDocInput/);
   assert.doesNotMatch(prompt, /additionalProperties/);
 });
@@ -609,6 +641,413 @@ test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与
       ],
     });
     assert.equal(picked?.entry?.sessionId, 'sess-active-new');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('第 ⑤ 版无损省 Token 优化：长日志去噪、短 ANSI 保留、完全一致去重、超 150K 5 轮前 >8K 归档指针与 KV Cache 归一化', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { stripTerminalNoise, formatToolsForBridge, computeSystemToolsHash } = await import('../lib/tool-bridge.js');
+
+  // 1. 短输出保留原始 ANSI（不影响调试颜色码本身），长日志自动去 ANSI 与 \r 进度条
+  const shortAnsi = '\x1b[32mPASS\x1b[0m';
+  assert.equal(stripTerminalNoise(shortAnsi), shortAnsi);
+  const longLog = 'Building 10%\rBuilding 50%\r\x1b[32mDone 100%\x1b[0m\n'.repeat(80);
+  const cleaned = stripTerminalNoise(longLog);
+  assert.ok(cleaned.length < longLog.length * 0.5);
+  assert.doesNotMatch(cleaned, /\x1b\[/);
+  assert.match(cleaned, /Done 100%/);
+
+  // 2. 重建会话时：完全一致的重复读取仅留最后一份，改前/改后不同版本均完整保留
+  const sameBody = 'const a = 1;\n'.repeat(60);
+  const editedBody = 'const a = 2;\n'.repeat(60);
+  const dedupPrompt = buildConversationPrompt([
+    { role: 'user', content: '第一次读' },
+    { role: 'tool', toolCallId: 'c1', name: 'read_file', content: sameBody },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: '第二次读' },
+    { role: 'tool', toolCallId: 'c2', name: 'read_file', content: sameBody },
+    { role: 'assistant', content: '还是旧版' },
+    { role: 'user', content: '改完再读' },
+    { role: 'tool', toolCallId: 'c3', name: 'read_file', content: editedBody },
+    { role: 'assistant', content: '已更新' },
+    { role: 'user', content: '继续' },
+  ]);
+  assert.match(dedupPrompt, /与后续结果完全一致，已省略/);
+  assert.equal(dedupPrompt.split(sameBody).length - 1, 1);
+  assert.equal(dedupPrompt.split(editedBody).length - 1, 1);
+
+  // 3. 超长（>150K）重建：5 轮前 >8K 旧输出落盘为归档指针且文件 100% 完整可读，最近 5 轮原文保留
+  const archiveTmp = mkdtempSync(join(tmpdir(), 'dsh-agy-archive-'));
+  try {
+    const longMessages = [];
+    const oldMarker = 'UNIQUE_OLD_TURN_1_MARKER';
+    const fifthRecentMarker = 'UNIQUE_RECENT_TURN_14_MARKER';
+    const recentMarker = 'UNIQUE_RECENT_TURN_18_MARKER';
+    for (let i = 1; i <= 18; i += 1) {
+      longMessages.push({ role: 'user', content: `步骤 ${i}` });
+      const marker = i === 1 ? oldMarker : i === 14 ? fifthRecentMarker : i === 18 ? recentMarker : '';
+      const body = `// turn ${i} ${marker}\n` + `export const v${i} = ${i};\n`.repeat(450);
+      longMessages.push({ role: 'tool', toolCallId: `t${i}`, name: 'read_file', content: body });
+      longMessages.push({ role: 'assistant', content: `完成步骤 ${i}` });
+    }
+    longMessages.push({ role: 'user', content: '切换模型继续' });
+
+    const archivedPrompt = buildConversationPrompt(longMessages, undefined, { archiveDir: archiveTmp });
+    assert.match(archivedPrompt, /历史工具输出已归档/);
+    assert.ok(!archivedPrompt.includes(oldMarker), '5 轮前超 8K 旧输出应转为归档指针');
+    assert.ok(archivedPrompt.includes(fifthRecentMarker), '倒数第 5 轮（turn 14）原文必须完整保留');
+    assert.ok(archivedPrompt.includes(recentMarker), '最近轮次（turn 18）原文必须完整保留');
+    const pathMatch = archivedPrompt.match(/完整原文见：([^；\]\r\n]+?\.txt)/);
+    assert.ok(pathMatch?.[1]);
+    const restoredContent = readFileSync(pathMatch[1], 'utf8');
+    assert.ok(restoredContent.includes(oldMarker), '归档文件应完整保存原始文本');
+
+    // 验证单次归档超过 50 个文件（例如 60 个）时绝不互相误删
+    const { existsSync } = await import('node:fs');
+    const hugeMessages = [];
+    for (let i = 1; i <= 66; i += 1) {
+      hugeMessages.push({ role: 'user', content: `big ${i}` });
+      hugeMessages.push({ role: 'tool', toolCallId: `h${i}`, name: 'read_file', content: `// file_${i}\n` + 'x'.repeat(8500) });
+      hugeMessages.push({ role: 'assistant', content: `done ${i}` });
+    }
+    hugeMessages.push({ role: 'user', content: 'next' });
+    const hugePrompt = buildConversationPrompt(hugeMessages, undefined, { archiveDir: archiveTmp });
+    const allPaths = [...hugePrompt.matchAll(/完整原文见：([^；\]\r\n]+?\.txt)/g)].map((m) => m[1]);
+    assert.ok(allPaths.length >= 60);
+    assert.ok(allPaths.every((p) => existsSync(p)), '本轮归档的全部文件均应完整存在不被误删');
+  } finally {
+    rmSync(archiveTmp, { recursive: true, force: true });
+  }
+
+  // 4. Schema 安全精简：移除 examples/空 properties，不截断参数 description
+  const longDesc = '这是一段完整保留的参数说明，包含所有关键调用边界与注意事项。'.repeat(3);
+  const formattedTools = formatToolsForBridge([
+    {
+      name: 'demo_tool',
+      description: 'demo',
+      parameters: {
+        type: 'object',
+        examples: [{ path: '/a' }],
+        properties: {
+          path: { type: 'string', description: longDesc, examples: ['/foo'] },
+          emptyObj: { type: 'object', properties: {} },
+        },
+      },
+    },
+  ]);
+  assert.doesNotMatch(formattedTools, /examples/);
+  assert.ok(formattedTools.includes(longDesc));
+
+  // 5. 斜杠日期与 HH:MM 归一化保住 KV Cache 指纹
+  const h1 = computeSystemToolsHash({ systemPrompt: '当前时间 2026/12/6 18:01', tools: [] });
+  const h2 = computeSystemToolsHash({ systemPrompt: '当前时间 2026/12/6 18:10', tools: [] });
+  assert.equal(h1, h2);
+});
+
+test('工具清单签名压缩保留必填、嵌套、枚举与参数说明', async () => {
+  const { formatToolsForBridge } = await import('../lib/tool-bridge.js');
+  const result = formatToolsForBridge([{
+    name: 'read_file',
+    description: '读取文件',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: '绝对路径' },
+        options: { type: 'object', properties: {
+          mode: { type: 'string', enum: ['text', 'binary'] },
+          lines: { type: 'array', items: { type: 'integer' } },
+        }, required: ['mode'] },
+      },
+      required: ['path'],
+    },
+  }]);
+  assert.match(result, /read_file\(\{/);
+  assert.match(result, /path: string/);
+  assert.match(result, /options\?: \{/);
+  assert.match(result, /mode: "text" \| "binary"/);
+  assert.match(result, /lines\?: number \/\* integer \*\/\[\]/);
+  assert.match(result, /绝对路径/);
+  assert.doesNotMatch(result, /"properties"|"required"/);
+
+  // 支持带 - / . / : 的第三方 MCP 工具名压缩，以及无参对象输出干净 {}
+  const mcpOut = formatToolsForBridge([
+    {
+      name: 'chrome-devtools:navigate-page',
+      description: '导航到指定 URL',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '目标地址，支持 http | https' },
+          tags: { type: 'array', items: { type: 'string', description: '格式: a | b' } },
+        },
+        required: ['url'],
+      },
+    },
+    {
+      name: 'fs.ping',
+      description: '无参探测',
+      parameters: { type: 'object', properties: {} },
+    },
+  ]);
+  assert.match(mcpOut, /chrome-devtools:navigate-page\(\{/);
+  assert.doesNotMatch(mcpOut, /"properties"/);
+  assert.doesNotMatch(mcpOut, /\(string \/\* 格式: a \| b \*\/\)\[\]/);
+  assert.match(mcpOut, /fs\.ping\(\{\}\): 无参探测/);
+});
+
+test('工具清单遇到无法安全转换的 JSON Schema 约束时保留原文', async () => {
+  const { formatToolsForBridge } = await import('../lib/tool-bridge.js');
+  const schemas = [
+    { type: 'object', properties: {
+      count: { type: 'integer', minimum: 1 },
+      value: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+    }, required: ['count'] },
+    { type: 'object', properties: { name: { type: 'string', pattern: '^[A-Z]+$' } } },
+    { type: 'object', properties: {}, additionalProperties: { type: 'string' } },
+    { type: 'array', items: { type: 'string' }, enum: ['invalid-array-enum'] },
+  ];
+  for (const schema of schemas) {
+    const result = formatToolsForBridge([{ name: 'complex', description: '复杂参数', parameters: schema }]);
+    assert.match(result, /params: /);
+    assert.ok(result.includes(JSON.stringify(schema)));
+  }
+});
+
+test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImages 并行保序、partialSuffixMatch 多 < 跨块截断与预热预设模型', async () => {
+  const { computeSystemToolsHash } = await import('../lib/tool-bridge.js');
+
+  // 1. computeSystemToolsHash 命中缓存一致、与旧版结构比特级一致，且原地 push 工具后立即失效重算
+  const { stableHash, normalizeVolatileSystemPrompt } = await import('../lib/tool-bridge.js');
+  const tools = [{ name: 't1', description: 'd1', parameters: { type: 'object' } }];
+  const hashA1 = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:00', tools });
+  const hashA2 = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:01', tools });
+  const expectedLegacyHash = stableHash({
+    systemPrompt: normalizeVolatileSystemPrompt('sys 2026-12-06 18:00'),
+    tools: [{ name: 't1', description: 'd1', parameters: { type: 'object' } }],
+  });
+  assert.equal(hashA1, expectedLegacyHash, '输出哈希必须与旧版结构 100% 比特级一致');
+  assert.equal(hashA1, hashA2);
+  tools.push({ name: 't2', description: 'd2', parameters: { type: 'object' } });
+  const hashB = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:01', tools });
+  assert.notEqual(hashA1, hashB);
+
+  // 2. extractAcpImages 多图并行读取且严格保持原顺序
+  const readOrder = [];
+  const t0 = performance.now();
+  const images = await extractAcpImages(
+    [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', attachment: { id: 'img-1' } },
+          { type: 'image', attachment: { id: 'img-2' } },
+          { type: 'image', attachment: { id: 'img-3' } },
+        ],
+      },
+    ],
+    async (block) => {
+      const id = block.attachment.id;
+      const delay = id === 'img-1' ? 40 : id === 'img-2' ? 20 : 10;
+      await new Promise((r) => setTimeout(r, delay));
+      readOrder.push(id);
+      return { data: Buffer.from(id), mimeType: 'image/png' };
+    },
+  );
+  const elapsed = performance.now() - t0;
+  assert.equal(images.length, 3);
+  assert.deepEqual(
+    images.map((i) => Buffer.from(i.data, 'base64').toString('utf8')),
+    ['img-1', 'img-2', 'img-3'],
+  );
+  assert.equal(readOrder[0], 'img-3', '最快的图片应先完成，证明并发读取');
+  assert.ok(elapsed < 65, `3 张图并发读取不应串行累加 (实际 ${elapsed.toFixed(1)}ms)`);
+
+  // 3. ToolCallStreamParser 在尾部含多个 '<' 且跨 chunk 截断时仍准确匹配最长前缀
+  const parser = new ToolCallStreamParser(['demo']);
+  const ev1 = parser.push('a < b <dsh_tool_');
+  const ev2 = parser.push('call>{"name":"demo","arguments":{"x":1}}</dsh_tool_call>尾');
+  const ev3 = parser.flush();
+  const all = [...ev1, ...ev2, ...ev3];
+  const texts = all.filter((e) => e.type === 'text').map((e) => e.text).join('');
+  const calls = all.filter((e) => e.type === 'tool-call');
+  assert.equal(texts, 'a < b 尾');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'demo');
+
+  // 4. _schedulePrewarm 后台同步预设 model 与 reasoningEffort
+  const { AntigravitySessionManager } = await import('../lib/acp-client.js');
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-prewarm-'));
+  try {
+    const mgr = new AntigravitySessionManager({ profileDir: tmp });
+    const rpcCalls = [];
+    mgr.streamClient = {
+      closed: false,
+      initResult: { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } },
+      async newSession() {
+        return {
+          sessionId: 'prewarm-styled-1',
+          configOptions: [
+            { id: 'model', currentValue: 'default-model' },
+            { id: 'thought_level', currentValue: 'low' },
+          ],
+        };
+      },
+      async request(method, params) {
+        rpcCalls.push({ method, params });
+        return {};
+      },
+      close() {
+        this.closed = true;
+      },
+    };
+    mgr._schedulePrewarm({
+      systemToolsHash: 'h-style',
+      systemPromptAppend: 'append',
+      cwd: tmp,
+      toolTag: 'dsh_tool_call_abc',
+      model: 'claude-sonnet-4-6',
+      reasoningEffort: 'high',
+      thinkingConfigOptionId: 'thought_level',
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(mgr.prewarmedSession?.sessionId, 'prewarm-styled-1');
+    assert.equal(mgr.prewarmedSession?.model, 'claude-sonnet-4-6');
+    assert.equal(mgr.prewarmedSession?.reasoningEffort, 'high');
+    assert.equal(rpcCalls.length, 2);
+
+    // 5. 预热中途切号时，未入库的孤儿会话应主动发送 session/close 避免泄漏
+    const closedOrphans = [];
+    const oldClient = {
+      closed: false,
+      initResult: { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } },
+      async newSession() {
+        await new Promise((r) => setTimeout(r, 60));
+        return { sessionId: 'orphan-prewarm-1', configOptions: [] };
+      },
+      async request(method, params) {
+        if (method === 'session/close') closedOrphans.push(params.sessionId);
+        return {};
+      },
+      close() {
+        this.closed = true;
+      },
+    };
+    mgr.streamClient = oldClient;
+    mgr.prewarmedSession = undefined;
+    mgr._schedulePrewarm({ systemToolsHash: 'h-orphan', systemPromptAppend: 'a', cwd: tmp, toolTag: 't1' });
+    await new Promise((r) => setTimeout(r, 320));
+    // 模拟 newSession 飞行中切号（oldClient 仍在保活池未关闭）
+    mgr.setProfileDir(join(tmp, 'profile-b'));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(closedOrphans, ['orphan-prewarm-1']);
+    mgr.dispose();
+
+    // 6. 字符串形态的 role='tool' 消息必须经过去噪、200K 截断保护与 Spill 归档，且循环引用不崩溃
+    const spillTmp = mkdtempSync(join(tmpdir(), 'dsh-agy-spill-str-'));
+    try {
+      const inc = buildIncrementalPrompt(
+        [{ role: 'tool', toolCallId: 'big-str', name: 'run_command', content: 'Z'.repeat(210_000) }],
+        undefined,
+        { archiveDir: spillTmp },
+      );
+      assert.match(inc, /\[tool_result id="big-str" name="run_command"\]/);
+      assert.match(inc, /完整原文已保存至：/);
+      assert.ok(inc.length < 205_000);
+    } finally {
+      rmSync(spillTmp, { recursive: true, force: true });
+    }
+    const circular = { a: 1 };
+    circular.self = circular;
+    const safeOut = buildConversationPrompt([
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'demo', arguments: circular }] },
+      { role: 'user', content: 'ok' },
+    ]);
+    assert.ok(safeOut.includes('ok'));
+
+    // 7. Third-party quota reached 边界：超长正常解释文本不误杀；真实短报错剔除脏热会话
+    const warmMap = new Map([['sess-dirty', { sessionId: 'sess-dirty', busy: false }]]);
+    const adpLong = new AntigravityLlmAdapter({
+      warmSessions: warmMap,
+      matchWarmSession: () => undefined,
+      peekPrewarmedToolTag: () => undefined,
+      async *streamTurn() {
+        yield {
+          kind: 'text',
+          text: 'Third-party quota reached 是官方 CLI 在第三方模型额度耗尽时返回的提示语。'.repeat(10),
+        };
+      },
+    });
+    let longOut = '';
+    for await (const ev of adpLong.stream({ messages: [{ role: 'user', content: '解释这个报错' }] })) {
+      if (ev.type === 'text-delta') longOut += ev.text;
+    }
+    assert.ok(longOut.includes('Third-party quota reached') && longOut.length > 350);
+
+    const adpDirty = new AntigravityLlmAdapter({
+      warmSessions: warmMap,
+      matchWarmSession: () => undefined,
+      peekPrewarmedToolTag: () => undefined,
+      async *streamTurn({ onSessionEntry }) {
+        onSessionEntry?.(warmMap.get('sess-dirty'));
+        yield { kind: 'text', text: '⚠ Third-party quota reached. Resets in 2h5m.' };
+      },
+    });
+    await assert.rejects(async () => {
+      for await (const _e of adpDirty.stream({ messages: [{ role: 'user', content: 'hi' }] })) {
+        // noop
+      }
+    }, /预计 2小时5分后重置/);
+    assert.equal(warmMap.has('sess-dirty'), false, '触发额度报错的脏轮次应从 warmSessions 剔除');
+
+    // 8. 收尾优化回归：asyncArchive 异步并发归档不阻塞主线程且落盘完整、preResumeLatestWarmSession 后台预恢复
+    const asyncTmp = mkdtempSync(join(tmpdir(), 'dsh-agy-async-arch-'));
+    try {
+      const msgs = [];
+      for (let i = 1; i <= 15; i += 1) {
+        msgs.push({ role: 'user', content: `step ${i}` });
+        msgs.push({ role: 'tool', toolCallId: `at_${i}`, name: 'read_file', content: `// async_${i}\n` + 'Y'.repeat(12000) });
+        msgs.push({ role: 'assistant', content: `done ${i}` });
+      }
+      msgs.push({ role: 'user', content: 'next' });
+      const promptAsync = buildConversationPrompt(msgs, undefined, { archiveDir: asyncTmp, asyncArchive: true });
+      const paths = [...promptAsync.matchAll(/完整原文见：([^\r\n；]+?\.txt)/g)].map((m) => m[1]);
+      assert.equal(paths.length, 10);
+      await new Promise((r) => setTimeout(r, 150));
+      const { existsSync, readFileSync } = await import('node:fs');
+      assert.ok(paths.every((p) => existsSync(p)), '异步并发归档的所有文件应完整落盘');
+      assert.ok(readFileSync(paths[0], 'utf8').includes('// async_1'));
+    } finally {
+      rmSync(asyncTmp, { recursive: true, force: true });
+    }
+
+    const preResumeMgr = new AntigravitySessionManager({ profileDir: join(tmp, 'preresume') });
+    preResumeMgr.warmSessions.set('sess-recent', {
+      sessionId: 'sess-recent',
+      systemToolsHash: 'h1',
+      messageHashes: ['m1'],
+      lastUsedAt: Date.now() - 60_000,
+      busy: false,
+      needsResume: true,
+      configOptions: [],
+    });
+    let resumedSid = '';
+    preResumeMgr.streamClient = {
+      closed: false,
+      async resumeSession({ sessionId }) {
+        resumedSid = sessionId;
+        return { configOptions: [{ id: 'model', currentValue: 'gemini-4-neon' }] };
+      },
+      close() { this.closed = true; },
+    };
+    const okResumed = await preResumeMgr.preResumeLatestWarmSession();
+    assert.equal(okResumed, true);
+    assert.equal(resumedSid, 'sess-recent');
+    assert.equal(preResumeMgr.warmSessions.get('sess-recent')?.needsResume, false);
+    assert.equal(preResumeMgr.warmSessions.get('sess-recent')?.busy, false);
+    preResumeMgr.dispose();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

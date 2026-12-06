@@ -50,7 +50,7 @@ test('buildStatusSnapshot 正确汇总 CLI、登录与模型列表状态', async
   }
 });
 
-test('registerAntigravityHttpApi 注册全部 14 个设置页、多账号、CLI 安装、agy-fast 与用量端点', () => {
+test('registerAntigravityHttpApi 注册全部 16 个设置页、多账号、CLI 安装、agy-fast、自动切号、用量与剩余额度端点', () => {
   const routes = [];
   const ctx = {
     connection: {
@@ -80,10 +80,243 @@ test('registerAntigravityHttpApi 注册全部 14 个设置页、多账号、CLI 
       '/api/antigravity-acp/accounts/remove',
       '/api/antigravity-acp/cli/install',
       '/api/antigravity-acp/agy-fast/toggle',
+      '/api/antigravity-acp/failover/toggle',
       '/api/antigravity-acp/usage',
       '/api/antigravity-acp/usage/reset',
+      '/api/antigravity-acp/quota',
     ],
   );
+});
+
+test('GET /api/antigravity-acp/quota 支持 60s 缓存与 ?force=1 强制刷新', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const cacheRoot = mkdtempSync(join(tmpdir(), 'http-quota-cache-'));
+  const handlers = new Map();
+  const ctx = {
+    connection: {
+      fetch: {
+        register: (spec) => {
+          handlers.set(spec.path, spec.fetch);
+          return () => {};
+        },
+      },
+    },
+    effect: (fn) => fn(),
+  };
+
+  let calls = 0;
+  const quotaFetcher = async () => {
+    calls += 1;
+    return {
+      rows: [
+        { group: 'gemini', period: 'fiveHours', remaining: 100 - calls, resetAt: '2026-12-05T15:48:04Z', resetPending: false },
+      ],
+      updatedAt: '2026-12-05T10:00:00.000Z',
+    };
+  };
+
+  try {
+    registerAntigravityHttpApi(ctx, { profileDir: 'C:\\mock\\p1', config: {} }, {}, () => {}, undefined, undefined, {
+      quotaFetcher,
+      quotaCacheRoot: cacheRoot,
+    });
+
+    const fetchQuota = handlers.get('/api/antigravity-acp/quota');
+    const r1 = await (await fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota' })).json();
+    assert.equal(r1.ok, true);
+    assert.equal(r1.cached, false);
+    assert.equal(r1.quota.rows[0].remaining, 99);
+    assert.equal(calls, 1);
+
+    const r2 = await (await fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota' })).json();
+    assert.equal(r2.ok, true);
+    assert.equal(r2.cached, true);
+    assert.equal(calls, 1);
+
+    const r3 = await (await fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota?force=1' })).json();
+    assert.equal(r3.ok, true);
+    assert.equal(r3.cached, false);
+    assert.equal(r3.quota.rows[0].remaining, 98);
+    assert.equal(calls, 2);
+
+    // 并发 force 请求应复用同一进行中的查询
+    const [r4, r5] = await Promise.all([
+      fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota?force=1' }).then((r) => r.json()),
+      fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota?force=1' }).then((r) => r.json()),
+    ]);
+    assert.equal(r4.ok, true);
+    assert.equal(r5.ok, true);
+    assert.equal(calls, 3);
+  } finally {
+    rmSync(cacheRoot, { recursive: true, force: true });
+  }
+});
+
+test('GET /api/antigravity-acp/quota 支持磁盘持久化 0ms 秒返与 SWR 后台刷新', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { savePersistedQuota } = await import('../lib/quota.js');
+
+  const root = mkdtempSync(join(tmpdir(), 'http-quota-swr-'));
+  const profileDir = join(root, 'p1');
+  const cacheRoot = join(root, 'quota-home');
+  // 写入一份已过期（5 分钟前）的磁盘快照
+  savePersistedQuota(
+    profileDir,
+    {
+      rows: [
+        { group: 'gemini', period: 'fiveHours', remaining: 50, resetAt: '2026-12-05T15:48:04Z', resetPending: false },
+      ],
+      updatedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+    },
+    cacheRoot,
+  );
+
+  try {
+    const handlers = new Map();
+    const ctx = {
+      connection: {
+        fetch: {
+          register(spec) {
+            handlers.set(spec.path, spec.fetch);
+            return () => handlers.delete(spec.path);
+          },
+        },
+      },
+      effect(fn) {
+        fn();
+      },
+    };
+    let resolveBg;
+    let calls = 0;
+    const quotaFetcher = () =>
+      new Promise((resolve) => {
+        calls += 1;
+        resolveBg = () =>
+          resolve({
+            rows: [
+              { group: 'gemini', period: 'fiveHours', remaining: 88, resetAt: '2026-12-05T15:48:04Z', resetPending: false },
+            ],
+            updatedAt: new Date().toISOString(),
+          });
+      });
+
+    registerAntigravityHttpApi(ctx, { profileDir, config: {} }, {}, () => {}, undefined, undefined, {
+      quotaFetcher,
+      quotaCacheRoot: cacheRoot,
+    });
+
+    const fetchQuota = handlers.get('/api/antigravity-acp/quota');
+    // 过期缓存命中 SWR：不等待 quotaFetcher，0ms 秒返旧值并标记 stale + refreshing
+    const r1 = await (await fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota' })).json();
+    assert.equal(r1.ok, true);
+    assert.equal(r1.cached, true);
+    assert.equal(r1.stale, true);
+    assert.equal(r1.refreshing, true);
+    assert.equal(r1.quota.rows[0].remaining, 50);
+    assert.equal(calls, 1);
+
+    // 后台刷新完成后，再次读取立即命中最新值
+    resolveBg();
+    await new Promise((r) => setTimeout(r, 20));
+    const r2 = await (await fetchQuota({ url: 'http://127.0.0.1/api/antigravity-acp/quota' })).json();
+    assert.equal(r2.ok, true);
+    assert.equal(r2.cached, true);
+    assert.equal(r2.stale, false);
+    assert.equal(r2.quota.rows[0].remaining, 88);
+    assert.equal(calls, 1);
+
+    // 退出登录应彻底清理沙箱内磁盘缓存，避免 snapOf 重新水合旧额度
+    const logoutHandler = handlers.get('/api/antigravity-acp/logout');
+    assert.ok(logoutHandler);
+    const fakeManager = {
+      profileDir,
+      config: {},
+      async logout() {},
+      getLoginState: () => ({ authenticated: false, inProgress: false }),
+      getRuntimeStats: () => ({}),
+    };
+    const logoutHandlers = new Map();
+    registerAntigravityHttpApi(
+      {
+        connection: {
+          fetch: {
+            register(spec) {
+              logoutHandlers.set(spec.path, spec.fetch);
+              return () => {};
+            },
+          },
+        },
+        effect(fn) {
+          fn();
+        },
+      },
+      fakeManager,
+      { cachedModels: [], clearModels() {} },
+      () => {},
+      undefined,
+      undefined,
+      { quotaFetcher, quotaCacheRoot: cacheRoot },
+    );
+    const logoutRes = await (await logoutHandlers.get('/api/antigravity-acp/logout')()).json();
+    assert.equal(logoutRes.ok, true);
+    assert.equal(logoutRes.quota, null);
+    const { loadPersistedQuota } = await import('../lib/quota.js');
+    assert.equal(loadPersistedQuota(profileDir, cacheRoot), null);
+
+    // 竞态验证：飞行中的额度查询在退出登录后才返回，不得复活磁盘或内存缓存
+    let resolveInflight;
+    const inflightHandlers = new Map();
+    registerAntigravityHttpApi(
+      {
+        connection: {
+          fetch: {
+            register(spec) {
+              inflightHandlers.set(spec.path, spec.fetch);
+              return () => {};
+            },
+          },
+        },
+        effect(fn) {
+          fn();
+        },
+      },
+      fakeManager,
+      { cachedModels: [], clearModels() {} },
+      () => {},
+      undefined,
+      undefined,
+      {
+        quotaFetcher: () =>
+          new Promise((resolve) => {
+            resolveInflight = () =>
+              resolve({
+                rows: [
+                  { group: 'gemini', period: 'fiveHours', remaining: 77, resetAt: '2026-12-05T15:48:04Z', resetPending: false },
+                ],
+                updatedAt: new Date().toISOString(),
+              });
+          }),
+        quotaCacheRoot: cacheRoot,
+      },
+    );
+    const inflightReq = inflightHandlers.get('/api/antigravity-acp/quota')({
+      url: 'http://127.0.0.1/api/antigravity-acp/quota?force=1',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    // 查询尚未返回时点击退出登录
+    await inflightHandlers.get('/api/antigravity-acp/logout')();
+    resolveInflight();
+    await inflightReq;
+    assert.equal(loadPersistedQuota(profileDir, cacheRoot), null);
+    const statusAfter = await (await inflightHandlers.get('/api/antigravity-acp/status')()).json();
+    assert.equal(statusAfter.quota, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('AntigravityAccountStore 支持多账号新增、切换与保护默认主账号', () => {
@@ -382,6 +615,182 @@ test('重启后从磁盘持久化模型目录 0ms 秒显模型列表并在后台
     // 退出登录应自动清空磁盘缓存模型
     store2.setAuthMeta({ authenticated: false, tierName: '' });
     assert.equal(store2.getCachedCatalog(), undefined);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('AntigravityAccountStore recordUsage 异步防抖落盘且 flush() 立即同步持久化', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-flush-'));
+  try {
+    const store = new AntigravityAccountStore({
+      baseDir: tmp,
+      defaultProfileDir: join(tmp, 'profile'),
+    });
+    const day = new Date('2026-12-06T12:00:00');
+    store.recordUsage({ inputTokens: 500, outputTokens: 100, totalTokens: 600 }, undefined, day);
+    store.recordUsage({ inputTokens: 300, outputTokens: 50, totalTokens: 350 }, undefined, day);
+    // 模拟 150ms 定时器已清空但异步写盘仍在飞行中（_saveDirty=true），flush 仍应兜底同步落盘
+    clearTimeout(store._saveTimer);
+    store._saveTimer = undefined;
+    store.flush();
+    const reloaded = new AntigravityAccountStore({
+      baseDir: tmp,
+      defaultProfileDir: join(tmp, 'profile'),
+    });
+    const snap = reloaded.getUsage(undefined, day);
+    assert.equal(snap.today.requests, 2);
+    assert.equal(snap.today.totalTokens, 950);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('阶段 1：限流自动切号（Auto-Failover）、智能余量选号与多账号快捷切换 API', async () => {
+  const { isRateLimitOrQuotaError, pickFailoverAccount } = await import('../lib/llm-adapter.js');
+  const { savePersistedQuota } = await import('../lib/quota.js');
+
+  assert.equal(isRateLimitOrQuotaError(new Error('HTTP 429 RESOURCE_EXHAUSTED')), true);
+  assert.equal(isRateLimitOrQuotaError(new Error('当前额度已达上限，请稍后再试')), true);
+  assert.equal(isRateLimitOrQuotaError(new Error('ECONNRESET network error')), false);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-failover-'));
+  try {
+    const qRoot = join(tmp, 'qcache');
+    const store = new AntigravityAccountStore({
+      baseDir: tmp,
+      defaultProfileDir: join(tmp, 'p-main'),
+    });
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, 'default');
+
+    const accDepleted = store.add('耗尽号');
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, accDepleted.id);
+    const accRich = store.add('充裕号');
+    store.setAuthMeta({ authenticated: true, tierName: 'Ultra' }, accRich.id);
+    store.add('未登录号'); // 未登录，应被排除
+    store.switchTo('default');
+
+    const nowIso = new Date().toISOString();
+    savePersistedQuota(
+      accDepleted.profileDir,
+      {
+        updatedAt: nowIso,
+        rows: [
+          { group: 'claudeGpt', period: 'fiveHours', remaining: 0, disabled: true, resetAt: '', resetPending: true },
+          { group: 'claudeGpt', period: 'week', remaining: 0, resetAt: nowIso, resetPending: false },
+          { group: 'gemini', period: 'fiveHours', remaining: 50, resetAt: nowIso, resetPending: false },
+          { group: 'gemini', period: 'week', remaining: 50, resetAt: nowIso, resetPending: false },
+        ],
+      },
+      qRoot,
+    );
+    savePersistedQuota(
+      accRich.profileDir,
+      {
+        updatedAt: nowIso,
+        rows: [
+          { group: 'claudeGpt', period: 'fiveHours', remaining: 92, resetAt: nowIso, resetPending: false },
+          { group: 'claudeGpt', period: 'week', remaining: 88, resetAt: nowIso, resetPending: false },
+          { group: 'gemini', period: 'fiveHours', remaining: 95, resetAt: nowIso, resetPending: false },
+          { group: 'gemini', period: 'week', remaining: 90, resetAt: nowIso, resetPending: false },
+        ],
+      },
+      qRoot,
+    );
+
+    // 1. pickFailoverAccount 应优先选中 claudeGpt 余量最充足的「充裕号」，排除未登录号与近期耗尽号
+    const picked = pickFailoverAccount({
+      accountStore: store,
+      currentAccountId: 'default',
+      triedAccountIds: new Set(['default']),
+      model: 'claude-sonnet-4-6',
+      quotaCacheRoot: qRoot,
+    });
+    assert.equal(picked?.id, accRich.id);
+
+    // 2. HTTP /failover/toggle 与 /usage 多账号余量摘要
+    const routes = new Map();
+    const failoverState = { last: null };
+    const fakeMgr = {
+      profileDir: store.getActive().profileDir,
+      config: {},
+      setProfileDir(dir) { this.profileDir = dir; },
+      getLoginState: () => ({ inProgress: false, authenticated: true, message: '', error: '' }),
+      getRuntimeStats: () => ({ streamClientAlive: false, warmSessions: 0, cacheHits: 0, cacheMisses: 0, tierName: 'Pro' }),
+      matchWarmSession: () => undefined,
+      peekPrewarmedToolTag: () => undefined,
+      async *streamTurn() {
+        const activeId = store.getActive().id;
+        if (activeId === 'default') {
+          throw new Error('429 RESOURCE_EXHAUSTED: quota exceeded');
+        }
+        yield { kind: 'text', text: `由${store.getActive().label}无缝接管回复` };
+      },
+    };
+    const adp = new AntigravityLlmAdapter(fakeMgr, {
+      accountStore: store,
+      quotaCacheRoot: qRoot,
+      onAutoFailover: (next, { fromAccount }) => {
+        store.switchTo(next.id);
+        fakeMgr.setProfileDir(next.profileDir);
+        adp.syncProfile();
+        failoverState.last = { fromLabel: fromAccount?.label, toLabel: next.label, at: new Date().toISOString() };
+      },
+    });
+    registerAntigravityHttpApi(
+      {
+        connection: { fetch: { register: (cfg) => { routes.set(cfg.path, cfg); return () => {}; } } },
+        effect: (fn) => fn(),
+      },
+      fakeMgr,
+      adp,
+      () => {},
+      store,
+      undefined,
+      { quotaCacheRoot: qRoot, failoverState },
+    );
+
+    // 默认关闭时遇到 429 直接抛错不切号
+    assert.equal(store.getSettings().autoFailoverEnabled, false);
+    await assert.rejects(async () => {
+      for await (const _e of adp.stream({ model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: 'hi' }] })) {
+        // noop
+      }
+    }, /429/);
+    assert.equal(store.getActive().id, 'default');
+
+    // 通过 HTTP 路由开启限流自动切号
+    const toggleResp = await routes.get('/api/antigravity-acp/failover/toggle').fetch({
+      async json() { return { enabled: true }; },
+    });
+    const toggleData = await toggleResp.json();
+    assert.equal(toggleData.settings.autoFailoverEnabled, true);
+
+    // 开启后再次请求：主账号 429 -> 自动无缝切至「充裕号」成功返回
+    const chunks = [];
+    for await (const ev of adp.stream({ model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: '继续任务' }] })) {
+      if (ev.type === 'text-delta') chunks.push(ev.text);
+    }
+    assert.equal(chunks.join(''), '由充裕号无缝接管回复');
+    assert.equal(store.getActive().id, accRich.id);
+    assert.equal(failoverState.last?.toLabel, '充裕号');
+
+    // /usage 返回多账号摘要（含各账号磁盘缓存余量）与 lastFailover
+    const usageResp = await routes.get('/api/antigravity-acp/usage').fetch({ url: 'http://127.0.0.1/api/antigravity-acp/usage' });
+    const usageData = await usageResp.json();
+    assert.equal(usageData.autoFailoverEnabled, true);
+    assert.equal(usageData.lastFailover?.toLabel, '充裕号');
+    assert.equal(usageData.accounts.length, 4);
+    const richSummary = usageData.accounts.find((a) => a.id === accRich.id);
+    assert.equal(richSummary?.isActive, true);
+    assert.equal(richSummary?.quota?.rows?.[0]?.remaining, 92);
+
+    // 手动切回主账号后，旧的自动切号提示 lastFailover 应同步清空
+    await routes.get('/api/antigravity-acp/accounts/switch').fetch({
+      async json() { return { accountId: 'default' }; },
+    });
+    const usageAfterManual = await routes.get('/api/antigravity-acp/usage').fetch({ url: 'http://127.0.0.1/api/antigravity-acp/usage' }).then((r) => r.json());
+    assert.equal(usageAfterManual.lastFailover, null);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
