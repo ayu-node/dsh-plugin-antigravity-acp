@@ -4,6 +4,16 @@
 
 **零命令、开箱即用、跨平台（Windows / macOS / Linux）**：安装插件后，所有操作均在 DSH **设置 -> Antigravity ACP** 图形界面中点击完成。
 
+## 实机预览
+
+**设置页（官方 CLI 状态、多账号与云端 5 小时/每周剩余额度、限流自动切号）**
+
+![Antigravity ACP 设置页](assets/screenshot-settings.png)
+
+**DSH 原生底部状态栏（`tok/s`、Token 与缓存命中率、云端 5h/周额度胶囊、上下文占比环）**
+
+![DSH 原生状态栏与底部额度胶囊](assets/screenshot-status-bar.png)
+
 ## 核心特性
 
 1. **基于官方 ACP 协议与隔离凭据设计**
