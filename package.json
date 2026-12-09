@@ -28,7 +28,7 @@
     "verify": "npm run lint && npm run check:client && npm test"
   },
   "engines": {
-    "node": ">=22",
+    "node": ">=24",
     "dsh": ">=0.2.1-rc.2"
   },
   "dsh": {
