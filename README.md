@@ -1,4 +1,4 @@
-# dsh-plugin-antigravity-acp (v0.8.1)
+# dsh-plugin-antigravity-acp (v0.8.2)
 
 通过 Google 官方 **Antigravity CLI (`agy acp`)** 标准 **ACP（Agent Client Protocol）** 协议，将 Google Antigravity 原生接入 **DeepSeek Harness (DSH)**，并内置 **`agy-fast`** 批量加速工具。
 
@@ -22,7 +22,7 @@
    - *说明：本项目为社区第三方集成插件，使用前请自行遵守 Google Antigravity 服务条款与使用配额政策。*
 2. **纯图形化设置页（`设置 -> Antigravity ACP`）**
    - **安装官方 CLI**：一键从 Google 官方公开 CDN 下载并校验 SHA-512 安装官方 `agy`（无需手动装 CLI）。
-   - **多 Google 账号管理与防断流**：支持新增多个独立隔离账号、一键切换使用、直显套餐等级与今日用量，支持云端 5 小时/每周剩余额度秒显（SWR 后台静默校准）及可选「限流自动切号（Auto-Failover）」。
+   - **多 Google 账号管理与防断流**：支持新增多个独立隔离账号、一键切换使用、直显套餐等级与今日用量，支持通过官方 `agy -p /usage` 查询云端 5 小时/每周剩余额度（本地缓存秒显 + SWR 后台静默校准）及可选「限流自动切号（Auto-Failover）」。
    - **模型列表**：可视化查看账号下所有主模型（`Gemini 4 Neon`、`Gemini 4 Carbon`、`Claude Opus 5.5` 等）与 Thinking Level 档位。
    - **连接与高级**：查看常驻进程与多轮会话缓存命中统计，一键启停 `agy-fast` 批量加速工具。
 3. **DSH 原生状态栏统计 + 底部用量胶囊**
@@ -35,6 +35,12 @@
    - 支持原生图片附件多模态看图、DSH 复杂多轮工具编排（含 Markdown 代码块防误触发与畸形 JSON 容错），以及配额限流/网络异常的友好中文提示。
 5. **内置 `agy-fast` 批量加速工具（开箱即用）**
    - 内置 5 个批量加速工具（`agy_fast_batch_search`、`agy_fast_apply_edits`、`agy_fast_quick_outline`、`agy_fast_read_slices`、`agy_fast_run_checks`），所有 DSH 模型均可调用，显著减少多轮搜索、编辑与检查耗时。请求指定工具时请使用完整注册名，例如 `agy_fast_quick_outline`。
+
+## 环境要求
+
+- **Node.js**：`>= 22`
+- **DeepSeek Harness (DSH)**：`>= 0.2.1-rc.2`
+- **官方 Antigravity CLI (`agy`)**：`>= 1.5.1`（无需手动安装，可在 **设置 -> Antigravity ACP** 中一键下载校验安装）
 
 ## 安装方式
 
@@ -59,10 +65,16 @@ dsh plugin --profile desktop add dsh-plugin-antigravity-acp
 ### 方式四：手动链接本地仓库
 将本仓库链接到 DSH profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`），重启 DSH Desktop 即可在 **设置 -> Antigravity ACP** 中使用。
 
-## 本地测试
+## 本地开发与验证
+
+前端源码位于 `src/client/*.js`，`lib/client.js` 为自动打包产物（严禁直接手工修改）。
 
 ```bash
-npm test
+# 修改 src/client/*.js 后重新生成 lib/client.js
+npm run build:client
+
+# 运行全量验证（静态架构/安全守卫 + 前端同步校验 + 全部单元测试）
+npm run verify
 ```
 
 ## 开源致谢

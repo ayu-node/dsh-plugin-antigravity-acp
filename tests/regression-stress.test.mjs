@@ -71,6 +71,17 @@ test('POST /accounts/remove 拒绝删除 default 主账号时不得提前销毁�
     assert.equal(disposeCalled, false);
     assert.ok(loadPersistedQuota(defaultProfile, quotaRoot));
     assert.ok(fakeAdapter.modelsByProfile.get(defaultProfile));
+
+    const secondary = store.add('invalid path');
+    store.state.accounts.find((account) => account.id === secondary.id).profileDir = join(sandbox, 'unmanaged');
+    const invalid = await routes.get('/api/antigravity-acp/accounts/remove').fetch(
+      new Request('http://127.0.0.1/api/antigravity-acp/accounts/remove', {
+        method: 'POST', body: JSON.stringify({ accountId: secondary.id }),
+      }),
+    );
+    assert.equal(invalid.status, 400);
+    assert.equal(disposeCalled, false);
+    assert.ok(store.list().accounts.some((account) => account.id === secondary.id));
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
@@ -135,7 +146,9 @@ test('GET /quota?force=1 在高速切号 A->B->A 时按 profileDir 分桶去重�
     const pA2 = routes.get('/api/antigravity-acp/quota').fetch(new Request('http://127.0.0.1/api/antigravity-acp/quota?force=1'));
     await new Promise((r) => setTimeout(r, 10));
     while (pendingResolvers.length) pendingResolvers.shift()();
-    await Promise.all([pA1, pB1, pA2]);
+    const responses = await Promise.all([pA1, pB1, pA2]);
+    const bodies = await Promise.all(responses.map((response) => response.json()));
+    assert.deepEqual(bodies.map((body) => body.accountId), ['default', accB.id, 'default']);
 
     assert.equal(callsByProfile.get(accA.profileDir), 1);
     assert.equal(callsByProfile.get(accB.profileDir), 1);
@@ -720,6 +733,237 @@ test('_savePrewarmTemplate 仅在落盘成功后写入指纹缓存，避免写�
     assert.ok(mgr._lastPrewarmTemplateSerialized);
     assert.equal(mgr._inFlightPrewarmTemplateKey, undefined);
     mgr.dispose();
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('Review 回归：allowWrite=false 且权限选项无 reject/deny 时必须严格 fail-closed 返回 cancelled', () => {
+  const client = new AntigravityAcpClient({ executablePath: 'agy.exe', allowWrite: false });
+  const sent = [];
+  client._sendResponse = (id, result) => sent.push({ id, result });
+  client._handleServerRequest({
+    id: 42,
+    method: 'session/request_permission',
+    params: {
+      options: [
+        { optionId: 'allow_once', kind: 'allow' },
+        { optionId: 'approve_always', kind: 'approve' },
+      ],
+    },
+  });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].result, { outcome: { outcome: 'cancelled' } });
+});
+
+test('Review 回归：AgyFastBridge 旧进程异步 close 不得误杀新进程 pending 请求', async () => {
+  const { EventEmitter } = await import('node:events');
+  const bridge = new AgyFastBridge({ enabled: true });
+  const oldChild = Object.assign(new EventEmitter(), { killed: false, stdin: { writable: true, write: () => {} } });
+  const newChild = Object.assign(new EventEmitter(), { killed: false, stdin: { writable: true, write: () => {} } });
+
+  bridge.child = oldChild;
+  oldChild.on('close', (code) => {
+    if (bridge.child === oldChild) {
+      bridge.child = undefined;
+      bridge.readyPromise = undefined;
+      bridge._rejectAll(new Error(`agy-fast MCP 进程已退出 (code=${code})`));
+    }
+  });
+
+  // 切换到新进程并挂起一个 pending 请求
+  bridge.child = newChild;
+  let rejected = false;
+  bridge.pending.set(99, {
+    resolve: () => {},
+    reject: () => {
+      rejected = true;
+    },
+  });
+
+  // 旧进程延迟触发 close，不应误杀新进程的 pending
+  oldChild.emit('close', 0);
+  assert.equal(rejected, false);
+  assert.equal(bridge.child, newChild);
+  assert.equal(bridge.pending.has(99), true);
+  bridge.pending.clear();
+});
+
+test('Review 回归：request 超时分支应清理 AbortSignal 监听器不泄漏', async () => {
+  const client = new AntigravityAcpClient({ executablePath: 'agy.exe' });
+  client.child = { stdin: { writable: true, write: (_p, _e, cb) => cb?.() } };
+  let removed = 0;
+  const fakeSignal = {
+    aborted: false,
+    addEventListener: () => {},
+    removeEventListener: () => {
+      removed += 1;
+    },
+  };
+  await assert.rejects(() => client.request('test/slow', {}, 25, fakeSignal), /超时/);
+  assert.equal(removed, 1, '超时后必须调用 removeEventListener 释放 AbortSignal 监听');
+});
+
+test('Review 回归：deleteWarmSession 按归属账号清理脏会话且不污染已切换的新账号', () => {
+  const sandboxA = mkdtempSync(join(tmpdir(), 'dsh-reg-del-a-'));
+  const sandboxB = mkdtempSync(join(tmpdir(), 'dsh-reg-del-b-'));
+  try {
+    const mgr = new AntigravitySessionManager({ profileDir: sandboxA, disablePrewarm: true });
+    mgr.streamClient = { closed: false, close: () => {}, closeAsync: async () => {} };
+    mgr.warmSessions.set('sess_dirty_a', {
+      sessionId: 'sess_dirty_a', systemToolsHash: 'h', messageHashes: ['m'], lastUsedAt: Date.now(),
+    });
+    mgr._savePersistedWarmSessions();
+    // 切到账号 B（账号 A 移入 profilePool）
+    mgr.setProfileDir(sandboxB);
+    mgr.warmSessions.set('sess_clean_b', { sessionId: 'sess_clean_b', lastUsedAt: Date.now() });
+
+    const deleted = mgr.deleteWarmSession('sess_dirty_a', sandboxA);
+    assert.equal(deleted, true);
+    assert.equal(mgr.profilePool.get(sandboxA)?.warmSessions?.has('sess_dirty_a'), false);
+    assert.equal(mgr.warmSessions.has('sess_clean_b'), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(sandboxA, 'warm-sessions.json'), 'utf8')), []);
+    mgr.dispose();
+  } finally {
+    rmSync(sandboxA, { recursive: true, force: true });
+    rmSync(sandboxB, { recursive: true, force: true });
+  }
+});
+
+test('Review 回归：pickFailoverAccount 应避开进程内 429 临时冷却期账号', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-reg-cooldown-'));
+  try {
+    const store = new AntigravityAccountStore({ baseDir: sandbox });
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, 'default');
+    const accB = store.add('账号 B');
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, accB.id);
+    const accC = store.add('账号 C');
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, accC.id);
+    store.switchTo('default');
+
+    const now = Date.now();
+    const cooldowns = new Map([[accB.id, now + 180_000]]);
+    const picked = pickFailoverAccount({
+      accountStore: store,
+      currentAccountId: 'default',
+      model: 'gemini-4-neon',
+      quotaCacheRoot: join(sandbox, 'q'),
+      rateLimitedUntilByAccount: cooldowns,
+      now,
+    });
+    assert.equal(picked?.id, accC.id, '应跳过处于 429 冷却期的账号 B，选择账号 C');
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('Review 回归：killProcessTreeAsync 应等待真实子进程退出后返回', async () => {
+  const { spawn } = await import('node:child_process');
+  const { killProcessTreeAsync } = await import('../lib/agy-binary.js');
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  await killProcessTreeAsync(child, 2000);
+  assert.ok(child.exitCode !== null || child.signalCode !== null || child.killed);
+});
+
+test('Review 回归：onUsageRecorded 冷却期内连续触发仅发起 1 次非强制后台校准', async () => {
+  const { registerAntigravityHttpApi } = await import('../lib/http-api.js');
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-reg-usage-cooldown-'));
+  try {
+    const fetchCalls = [];
+    const ctx = {
+      connection: { fetch: { register: () => () => {} } },
+      effect: (fn) => fn(),
+    };
+    const fakeManager = { profileDir: sandbox, config: {} };
+    const apiHandle = registerAntigravityHttpApi(ctx, fakeManager, {}, () => {}, undefined, undefined, {
+      quotaCacheRoot: join(sandbox, 'q'),
+      usageQuotaCooldownMs: 60_000,
+      quotaFetcher: async (opts) => {
+        fetchCalls.push(opts);
+        return {
+          rows: [{ group: 'gemini', period: 'fiveHours', remaining: 90, resetAt: '2026-12-08T00:00:00Z', resetPending: false }],
+          updatedAt: new Date().toISOString(),
+        };
+      },
+    });
+    await apiHandle.onUsageRecorded(sandbox);
+    await apiHandle.onUsageRecorded(sandbox);
+    await apiHandle.onUsageRecorded(sandbox);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].force, false);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('Review 回归：refreshQuotaInBackground 启动/切号预热应传 force=false 而非强刷远端', async () => {
+  const { registerAntigravityHttpApi } = await import('../lib/http-api.js');
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-reg-bg-force-'));
+  try {
+    const store = new AntigravityAccountStore({ baseDir: sandbox });
+    store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, 'default');
+    const fetchCalls = [];
+    const ctx = {
+      connection: { fetch: { register: () => () => {} } },
+      effect: (fn) => fn(),
+    };
+    const fakeManager = {
+      profileDir: store.getActive().profileDir,
+      config: {},
+      getRuntimeStats: () => ({ streamClientAlive: true }),
+    };
+    const fakeAdapter = { cachedModels: [{ id: 'gemini-4-neon' }] };
+    const apiHandle = registerAntigravityHttpApi(ctx, fakeManager, fakeAdapter, () => {}, store, undefined, {
+      quotaCacheRoot: join(sandbox, 'q'),
+      quotaFetcher: async (opts) => {
+        fetchCalls.push(opts);
+        return {
+          rows: [{ group: 'gemini', period: 'fiveHours', remaining: 95, resetAt: '2026-12-08T00:00:00Z', resetPending: false }],
+          updatedAt: new Date().toISOString(),
+        };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(fetchCalls.length >= 1, '已登录状态下启动预热应触发一次后台查询');
+    assert.equal(fetchCalls[0].force, false, '启动后台预热必须以 force=false 执行');
+
+    apiHandle.onAccountSwitched();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(fetchCalls.every((c) => c.force === false), '切号后台预热也必须保持 force=false');
+    store.dispose();
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('Review 回归：remove 暂存目录遇短暂 EBUSY 时应自动短重试并完成删号', async () => {
+  const { renameSync } = await import('node:fs');
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsh-reg-rename-retry-'));
+  try {
+    const store = new AntigravityAccountStore({ baseDir: sandbox });
+    const acc = store.add('临时号');
+    let attempts = 0;
+    const origStage = store._stageProfileDir.bind(store);
+    store._stageProfileDir = (src, dest) =>
+      origStage(src, dest, {
+        maxRetries: 3,
+        retryDelayMs: 5,
+        renameImpl: (from, to) => {
+          attempts += 1;
+          if (attempts <= 2) {
+            throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+          }
+          renameSync(from, to);
+        },
+      });
+    const res = store.remove(acc.id);
+    assert.equal(res.id, 'default');
+    assert.equal(attempts, 3);
+    assert.equal(store.list().accounts.some((a) => a.id === acc.id), false);
+    store.dispose();
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

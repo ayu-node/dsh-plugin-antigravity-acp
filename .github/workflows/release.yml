@@ -17,13 +17,17 @@ jobs:
         with:
           node-version: 22
           registry-url: 'https://registry.npmjs.org'
-      - name: Syntax check all lib/*.js
+      - name: Verify lint, client bundle sync, and unit tests
+        run: npm run verify
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          for f in lib/*.js; do
-            node --check "$f"
-          done
-      - name: Run unit tests
-        run: npm test
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag version ($TAG_VER) does not match package.json version ($PKG_VER)"
+            exit 1
+          fi
       - name: Pack plugin tarball and zip (name + version)
         id: pack
         run: |
@@ -36,6 +40,7 @@ jobs:
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
           echo "zipball=${ZIPBALL}" >> "$GITHUB_OUTPUT"
       - name: Publish package to npm
+        if: startsWith(github.ref, 'refs/tags/v')
         run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

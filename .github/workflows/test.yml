@@ -18,11 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Syntax check all lib/*.js
-        shell: bash
-        run: |
-          for f in lib/*.js; do
-            node --check "$f"
-          done
+      - name: Lint & architecture constraints
+        run: npm run lint
+      - name: Verify client bundle sync
+        run: npm run check:client
       - name: Run unit test suite
         run: npm test

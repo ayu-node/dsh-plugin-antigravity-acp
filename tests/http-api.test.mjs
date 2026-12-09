@@ -50,7 +50,7 @@ test('buildStatusSnapshot 正确汇总 CLI、登录与模型列表状态', async
   }
 });
 
-test('registerAntigravityHttpApi 注册全部 16 个设置页、多账号、CLI 安装、agy-fast、自动切号、用量与剩余额度端点', () => {
+test('registerAntigravityHttpApi 注册全部 17 个设置页、多账号、CLI 安装、agy-fast、自动切号、用量与剩余额度端点', () => {
   const routes = [];
   const ctx = {
     connection: {
@@ -84,8 +84,140 @@ test('registerAntigravityHttpApi 注册全部 16 个设置页、多账号、CLI 
       '/api/antigravity-acp/usage',
       '/api/antigravity-acp/usage/reset',
       '/api/antigravity-acp/quota',
+      '/api/antigravity-acp/quota/refresh-all',
     ],
   );
+});
+
+test('POST /api/antigravity-acp/quota/refresh-all 有界并发刷新已登录账号并跳过未登录账号，GET /quota 支持按 accountId 查询', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'http-quota-all-'));
+  const cacheRoot = join(sandbox, 'quota-cache');
+  const store = new AntigravityAccountStore({ baseDir: sandbox });
+  store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, 'default');
+  const acc2 = store.add('备用号 2');
+  store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, acc2.id);
+  const acc3 = store.add('备用号 3');
+  store.setAuthMeta({ authenticated: true, tierName: 'Pro' }, acc3.id);
+  const acc4 = store.add('未登录号 4');
+  store.switchTo('default');
+
+  const handlers = new Map();
+  const ctx = {
+    connection: {
+      fetch: {
+        register: (spec) => {
+          handlers.set(spec.path, spec.fetch);
+          return () => {};
+        },
+      },
+    },
+    effect: (fn) => fn(),
+  };
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let warmupResolve;
+  const warmupDone = new Promise((r) => {
+    warmupResolve = r;
+  });
+  let warmupFinished = false;
+  const quotaFetcher = async ({ profileDir }) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 35));
+    inFlight -= 1;
+    if (!warmupFinished) {
+      warmupFinished = true;
+      warmupResolve();
+    }
+    return {
+      rows: [
+        { group: 'gemini', period: 'fiveHours', remaining: 88, resetAt: '2026-12-08T00:00:00Z', resetPending: false },
+      ],
+      updatedAt: new Date().toISOString(),
+      profileDir,
+    };
+  };
+
+  try {
+    const fakeManager = { profileDir: store.getActive().profileDir, config: {}, getLoginState: () => ({ authenticated: true }) };
+    registerAntigravityHttpApi(ctx, fakeManager, {}, () => {}, store, undefined, {
+      quotaFetcher,
+      quotaCacheRoot: cacheRoot,
+    });
+    // 显式等待注册时的启动后台预热完成，再单独测量 refresh-all 的并发度（避免 CI 负载抖动）
+    await warmupDone;
+    maxInFlight = 0;
+
+    const refreshAll = handlers.get('/api/antigravity-acp/quota/refresh-all');
+    const res = await refreshAll(
+      new Request('http://127.0.0.1/api/antigravity-acp/quota/refresh-all', {
+        method: 'POST',
+        body: JSON.stringify({ force: true, concurrency: 2 }),
+      }),
+    );
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.refreshedCount, 3);
+    assert.equal(body.skippedCount, 1);
+    assert.equal(body.failedCount, 0);
+    assert.equal(maxInFlight, 2, '并发度应被严格限制在 concurrency=2');
+    const skipped = body.results.find((r) => r.accountId === acc4.id);
+    assert.equal(skipped?.skipped, true);
+
+    const quotaHandler = handlers.get('/api/antigravity-acp/quota');
+    const singleRes = await quotaHandler(
+      new Request(`http://127.0.0.1/api/antigravity-acp/quota?accountId=${encodeURIComponent(acc2.id)}`),
+    );
+    const singleBody = await singleRes.json();
+    assert.equal(singleBody.ok, true);
+    assert.equal(singleBody.accountId, acc2.id);
+    assert.equal(singleBody.cached, true);
+    assert.equal(singleBody.quota.rows[0].remaining, 88);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('recorded usage starts one background calibration and updates the cached account snapshot', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const sandbox = mkdtempSync(join(tmpdir(), 'usage-quota-'));
+  const profileDir = join(sandbox, 'profile');
+  const cacheRoot = join(sandbox, 'cache');
+  const handlers = new Map();
+  const ctx = {
+    connection: { fetch: { register: (spec) => { handlers.set(spec.path, spec.fetch); return () => {}; } } },
+    effect: (fn) => fn(),
+  };
+  let calls = 0;
+  try {
+    const handle = registerAntigravityHttpApi(
+      ctx, { profileDir, config: {} }, {}, () => {}, undefined, undefined,
+      {
+        quotaCacheRoot: cacheRoot,
+        quotaFetcher: async () => {
+          calls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return {
+            rows: [{ group: 'gemini', period: 'fiveHours', remaining: 75, resetAt: '', resetPending: true }],
+            updatedAt: new Date().toISOString(),
+          };
+        },
+      },
+    );
+    await Promise.all([handle.onUsageRecorded(profileDir), handle.onUsageRecorded(profileDir)]);
+    assert.equal(calls, 1);
+    const response = await handlers.get('/api/antigravity-acp/quota')({
+      url: 'http://127.0.0.1/api/antigravity-acp/quota',
+    });
+    const body = await response.json();
+    assert.equal(body.cached, true);
+    assert.equal(body.quota.rows[0].remaining, 75);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });
 
 test('GET /api/antigravity-acp/quota 支持 60s 缓存与 ?force=1 强制刷新', async () => {
@@ -341,6 +473,42 @@ test('AntigravityAccountStore 支持多账号新增、切换与保护默认主�
     store.remove(acc2.id);
     assert.equal(store.list().accounts.length, 1);
     assert.equal(store.getActive().id, 'default');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('account deletion records pending cleanup and rejects an unmanaged directory', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-agy-remove-'));
+  try {
+    const store = new AntigravityAccountStore({ baseDir: tmp, defaultProfileDir: join(tmp, 'profile') });
+    const account = store.add('待删除账号');
+    store._removeProfileDir = () => { throw new Error('file locked'); };
+    assert.equal(store.remove(account.id).cleanupPending, true);
+    assert.equal(store.list().accounts.length, 1);
+    assert.equal(store.state.pendingDeletions.length, 1);
+
+    const account2 = store.add('仍未清理');
+    store._removeProfileDir = () => {};
+    assert.equal(store.remove(account2.id).cleanupPending, true);
+    assert.equal(store.list().accounts.length, 1);
+    assert.equal(store.state.pendingDeletions.length, 2);
+
+    const account3 = store.add('非法目录');
+    const stored = store.state.accounts.find((item) => item.id === account3.id);
+    stored.profileDir = join(tmp, 'unmanaged');
+    assert.throws(() => store.remove(account3.id), /托管路径不一致/);
+    assert.equal(store.list().accounts.length, 2);
+
+    stored.profileDir = account3.profileDir;
+    delete store._removeProfileDir;
+    const originalSave = store._save;
+    store._save = () => { throw new Error('disk failed'); };
+    assert.throws(() => store.remove(account3.id), /索引保存失败/);
+    assert.equal(store.list().accounts.length, 2);
+    store._save = originalSave;
+    store.remove(account3.id);
+    assert.equal(store.list().accounts.length, 1);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

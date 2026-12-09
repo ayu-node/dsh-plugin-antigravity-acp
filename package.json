@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-antigravity-acp",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "通过官方 Antigravity CLI (agy acp) 将 Google Antigravity 原生接入 DeepSeek Harness (DSH)，内置多账号管理、官方 CLI 一键安装与 agy-fast 批量加速工具。",
   "type": "module",
   "main": "./lib/index.js",
@@ -11,14 +11,21 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "assets",
     "lib",
+    "src",
+    "scripts",
     "vendor",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
+    "lint": "node scripts/lint-constraints.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "verify": "npm run lint && npm run check:client && npm test"
   },
   "engines": {
     "node": ">=22",

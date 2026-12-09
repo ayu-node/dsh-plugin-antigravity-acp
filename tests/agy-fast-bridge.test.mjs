@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgyFastBridge, locateAgyFastServer } from '../lib/agy-fast-bridge.js';
+import { AgyFastBridge, invalidateAgyFastLocateCache, locateAgyFastServer } from '../lib/agy-fast-bridge.js';
 import { registerAgyFastTools } from '../lib/agy-fast-tools.js';
 import { killProcessTree, officialCliTarget, parseOfficialCliManifest } from '../lib/agy-binary.js';
 
@@ -78,6 +80,40 @@ test('真实调用内置 vendor/agy-fast/mcp-server.mjs 执行 quick_outline', a
     assert.equal(bridge.getStatus().callCount, 1);
   } finally {
     bridge.dispose();
+  }
+});
+
+test('local agy-fast startup failure shares the bundled fallback with concurrent callers', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'agy-fast-fallback-'));
+  const oldHome = process.env.HOME;
+  const oldUserProfile = process.env.USERPROFILE;
+  const oldExplicit = process.env.DSH_AGY_FAST_SERVER;
+  const local = join(sandbox, '.gemini', 'config', 'plugins', 'agy-fast', 'dist');
+  const markerFile = join(sandbox, 'local-invoked.txt');
+  mkdirSync(local, { recursive: true });
+  writeFileSync(
+    join(local, 'mcp-server.mjs'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerFile)}, 'invoked'); process.exit(3);`,
+  );
+  process.env.HOME = sandbox;
+  process.env.USERPROFILE = sandbox;
+  delete process.env.DSH_AGY_FAST_SERVER;
+  invalidateAgyFastLocateCache();
+  const bridge = new AgyFastBridge();
+  try {
+    await Promise.all([bridge.ensureStarted(5000), bridge.ensureStarted(5000)]);
+    assert.equal(existsSync(markerFile), true, '应先实际尝试启动 local 脚本失败后再回退');
+    assert.equal(bridge.getStatus().source, 'bundled');
+  } finally {
+    bridge.stop();
+    if (oldHome === undefined) delete process.env.HOME;
+    else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = oldUserProfile;
+    if (oldExplicit === undefined) delete process.env.DSH_AGY_FAST_SERVER;
+    else process.env.DSH_AGY_FAST_SERVER = oldExplicit;
+    invalidateAgyFastLocateCache();
+    rmSync(sandbox, { recursive: true, force: true });
   }
 });
 
