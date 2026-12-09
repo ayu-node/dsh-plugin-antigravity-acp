@@ -125,10 +125,11 @@ test('a transient ACP catalog failure is retried after the backoff while disk au
 
 test('status uses the latest ACP authentication event received during model probing', async () => {
   const root = fixture('auth-race-');
+  let store;
   try {
-    const store = new AntigravityAccountStore({ baseDir: root, defaultProfileDir: join(root, 'profile') });
+    store = new AntigravityAccountStore({ baseDir: root, defaultProfileDir: join(root, 'profile') });
     const manager = {
-      config: {}, profileDir: store.getActive().profileDir,
+      config: { binaryPath: process.execPath }, profileDir: store.getActive().profileDir,
       getLoginState: () => ({ authenticated: false, inProgress: false, error: '' }),
       getRuntimeStats: () => ({ streamClientAlive: false, warmSessions: 0, cacheHits: 0, cacheMisses: 0 }),
     };
@@ -146,5 +147,5 @@ test('status uses the latest ACP authentication event received during model prob
     const rejected = await buildStatusSnapshot(manager, adapter, { accountStore: store });
     assert.equal(rejected.auth.authenticated, false);
     assert.equal(rejected.auth.verificationPending, false);
-  } finally { clean(root); }
+  } finally { store?.dispose?.(); clean(root); }
 });
