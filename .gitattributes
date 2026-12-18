@@ -1,0 +1,2 @@
+tests/*.test.mjs text eol=lf
+tests/fixtures/rc2-archive.json text eol=lf

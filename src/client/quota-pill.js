@@ -55,6 +55,210 @@ function resolveActiveProvider(modelSelection) {
   return typeof candidate === "string" ? candidate.trim() : "";
 }
 
+// 切号响应已有新账号的用量。/usage 只负责后续校准，失败时不能继续沿用旧账号身份。
+function usageFromAccountSnapshot(snapshot, previous) {
+  const { activeAccountId, auth, usage, settings, accounts = [] } = snapshot;
+  const active = accounts.find((a) => a.id === activeAccountId);
+  if (!active || !auth) return null;
+  const summaries = new Map(previous?.accounts?.map((a) => [a.id, a]));
+  return {
+    accountId: activeAccountId,
+    accountLabel: active.label,
+    authenticated: auth.authenticated,
+    authVerificationPending: auth.verificationPending,
+    tierName: auth.tierName,
+    usage,
+    autoFailoverEnabled: settings?.autoFailoverEnabled,
+    accounts: accounts.map(({ id, label }) => ({
+      ...summaries.get(id), id, label, isActive: id === activeAccountId,
+      ...(id === activeAccountId ? {
+        authenticated: auth.authenticated, authVerificationPending: auth.verificationPending, quota: snapshot.quota,
+      } : {}),
+    })),
+  };
+}
+
+// ACP 规范化会省略 0；有诊断上下文时，未回报或无效读数另标 cacheReadMissing。
+function attemptCacheRead(item) {
+  if (item.context?.cacheReadMissing === true) return null;
+  const read = item.cacheReadTokens;
+  if (read === undefined) return 0;
+  return Number.isSafeInteger(read) && read >= 0 ? read : null;
+}
+
+function attemptDetails(item) {
+  if (!Number.isSafeInteger(item.inputTokens) || !Number.isSafeInteger(item.outputTokens)) return null;
+  const n = formatExactNumber;
+  const read = attemptCacheRead(item);
+  const missing = read === null;
+  const hit = missing ? null : computeCacheHitRate(item);
+  const fields = ["未缓存 " + n(item.inputTokens), missing ? "缓存读取未回报" : "读 " + n(read), "写 " + n(item.cacheWriteTokens),
+    "输出 " + n(item.outputTokens) + (item.reasoningTokens ? "（含思考 " + n(item.reasoningTokens) + "）" : "")];
+  if (hit !== null) fields.push("读命中 " + hit + "%");
+  if (item.context && item.inputTokens > 0 && read === 0) fields.push("缓存零命中");
+  if (Number.isSafeInteger(item.prepareMs)) fields.push("发送准备 " + n(item.prepareMs) + " ms");
+  return h("span", { style: { ...styles.muted, flexBasis: "100%", overflowWrap: "anywhere" } }, fields.join(" · "));
+}
+
+const restoreLabels = {
+  "exact": "原前缀一致",
+  "verified_template": "原模板校验通过",
+  "proof_missing": "缺少绑定证明",
+  "template_missing": "无可用模板",
+  "template_invalid": "模板无效",
+  "template_expired": "模板过期",
+  "cwd_mismatch": "工作目录不同",
+  "tag_mismatch": "工具标签不同",
+  "schema_mismatch": "系统或工具不同",
+  "model_mismatch": "模型不同",
+  "effort_mismatch": "思考等级不同",
+  "prefix_changed": "前缀内容不同",
+  "unsupported": "CLI 不支持追加",
+  "rejected": "CLI 拒绝追加"
+};
+
+const phaseNames = { answer: "普通作答", select: "工具发起", result: "回传作答", chain: "回传再调用" };
+function contextDetails(context, phase) {
+  if (!context || !Number.isSafeInteger(context.textBytes)) return null;
+  const n = formatExactNumber;
+  const mode = context.mode === "full" ? "完整" : context.mode === "delta" ? "增量" : "纠错";
+  const parts = ["上下文诊断 · " + mode + "文本 " + n(context.textBytes) + " B"];
+  if (Object.hasOwn(phaseNames, phase)) parts.push(phaseNames[phase]);
+  const joined = Number.isSafeInteger(context.resumeJoinMs) && context.resumeJoinMs >= 0;
+  const direct = Number.isSafeInteger(context.resumeDirectMs) && context.resumeDirectMs >= 0;
+  let resume = "恢复";
+  if (joined && direct) resume = "预恢复转前台（后台 " + n(context.resumeJoinMs) + " ms，前台 " + n(context.resumeDirectMs) + " ms）";
+  else if (joined) resume = "等待预恢复";
+  else if (direct) resume = "前台恢复";
+  const source = { new: "新建", reuse: "续用", resume, restored: "已预恢复", prewarm: "命中预热" }[context.sessionSource];
+  if (source) parts.push("会话" + source + (Number.isSafeInteger(context.newSessionMs) ? " " + n(context.newSessionMs) + " ms" : ""));
+  if (context.sessionSource === "resume" && joined && !direct) {
+    parts.push("前台等候预恢复 " + n(context.resumeJoinMs) + " ms");
+    if (Number.isSafeInteger(context.backgroundResumeMs) && context.backgroundResumeMs >= context.resumeJoinMs) {
+      parts.push("加入前已执行约 " + n(context.backgroundResumeMs - context.resumeJoinMs) + " ms");
+    }
+  }
+  if (context.idleMs >= 60000) parts.push("闲置 " + n(Math.floor(context.idleMs / 60000)) + " 分钟");
+  if (Object.hasOwn(restoreLabels, context.resumeReason)) {
+    parts.push((context.resumeAppendBytes ? "恢复依据：" : "轻量回退：") + restoreLabels[context.resumeReason]);
+  }
+  const history = { matched: "历史匹配", history: "历史或分支不符", schema: "系统或工具不同",
+    new: "无可用历史", busy: "历史占用中", ambiguous: "历史匹配不唯一" };
+  if (Object.hasOwn(history, context.historyState)) parts.push(history[context.historyState]);
+  for (const [key, label] of [["systemMark", "系统"], ["toolsMark", "工具"], ["deltaMark", "增量"]]) {
+    if (typeof context[key] === "string" && /^[a-f0-9]{12}$/.test(context[key])) {
+      parts.push(label + " " + context[key]);
+    }
+  }
+  if (context.liveReturn === 1) parts.push("闲置直连");
+  if (context.resumeMs >= 10000) parts.push("恢复等待较长");
+  if (context.firstTextMs >= 10000) parts.push("等待首文本较长");
+  const warm = {
+    title: "标题独立", disabled: "预热关闭", empty: "无预热", ready: "已就绪", joined: "预热接管",
+    building: "预热创建中", scheduled: "预热待启动", timeout: "接管等待到期", busy: "已有接管者",
+    failed: "预热失败", fallback: "接管回退", mismatch: "预热条件不同", noTemplate: "无启动模板",
+    invalid: "模板无效", expired: "预热过期", legacy: "旧模板跳过"
+  }[context.prewarmState];
+  if (warm && context.prewarmState !== "ready") parts.push(warm);
+  if (context.warmAtPrompt === 1) parts.push("发问时预热在途");
+  else if (context.warmAtPrompt === 0) parts.push("发问时无在途预热");
+  if (context.warmDeferred === 1) parts.push("备用预热让行");
+  for (const [k,label] of [["initMs","CLI 初始化全程"],["authMs","认证全程"],["backgroundResumeMs","预恢复全程"],
+    ["joinMs","接管等待"],["toolPrepMs","工具整理"],["historyHashMs","历史校验"],["connectMs","连接等待"],
+    ["resumeMs","恢复等待"],["closeWaitMs","其中等待关闭"],["resumeRpcMs","其中恢复调用"],["configMs","模型配置"],["writeMs","提交写入"],["writeDoneMs","管道写完"],["firstUpdateMs","首通知"],["firstEventMs","首事件"],["firstThoughtMs","首思考"],["firstTextMs","ACP 首文本"],["promptMs","请求"]]) {
+    if (Number.isSafeInteger(context[k]) && context[k] >= 0) parts.push(label + " " + n(context[k]) + " ms");
+  }
+  if (context.resumeAppendBytes) parts.push("恢复追加 " + n(context.resumeAppendBytes) + " B");
+  if (context.toolCount) parts.push("工具 " + n(context.toolCount) + " 项 " + n(context.toolBytes) + " B");
+  if (context.skillCount) parts.push("技能 " + n(context.skillCount) + " 项 " + n(context.skillBytes) + " B");
+  for (const [key, label] of [["runtimeBytes","运行环境"],["timeBytes","时间上下文"],["userBytes","用户消息"],
+    ["clockBytes","时钟更新"],["otherBytes","其他增量"],["hintBytes","工具提醒"]]) {
+    if (context[key]) parts.push(label + " " + n(context[key]) + " B");
+  }
+  for (const [label, start, end] of [
+    ["首事件至首文本", context.firstEventMs, context.firstTextMs],
+    ["首文本至完成", context.firstTextMs, context.promptMs],
+  ]) {
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start) {
+      parts.push(label + " " + n(end - start) + " ms");
+    }
+  }
+  if (context.dedupCount) parts.push("去重 " + n(context.dedupCount) + " 项 " + n(context.dedupBytes) + " B");
+  if (context.systemBytes) parts.push("系统 " + n(context.systemBytes) + " B");
+  return h("span", { style: { ...styles.muted, flexBasis: "100%", overflowWrap: "anywhere" } }, parts.join(" · "));
+}
+
+// 汇总沿用已有账号窗口，不追加轮询或采样存储。小样本分位数取最近秩。
+function performanceSummary(rows) {
+  const valid = x => Number.isSafeInteger(x) && x >= 0;
+  const times = [], startup = [], waiting = [], ready = [];
+  const phases = { answer: [], select: [], result: [], chain: [] };
+  let misses = 0, known = 0, appended = 0, fallback = 0;
+  for (const row of rows.slice(0, 8)) {
+    const c = row.context;
+    if (!c || row.purpose !== "conversation" || row.kind !== "initial" ||
+        row.attempt !== 1 || row.status !== "success") continue;
+    const read = attemptCacheRead(row);
+    if (read !== null && valid(row.inputTokens) && (row.inputTokens || read)) {
+      known++;
+      if (read === 0) misses++;
+    }
+    if (Object.hasOwn(restoreLabels, c.resumeReason)) {
+      if (c.resumeAppendBytes > 0) appended++;
+      else fallback++;
+    }
+    if (!valid(row.prepareMs) || !valid(c.firstTextMs)) continue;
+    const elapsed = row.prepareMs + c.firstTextMs;
+    times.push(elapsed);
+    if (Object.hasOwn(phases, row.phase)) phases[row.phase].push(elapsed);
+    if (valid(c.initMs)) startup.push(elapsed);
+    if (c.sessionSource === "restored") ready.push(elapsed);
+    else if (c.sessionSource === "resume" && valid(c.resumeJoinMs) && !valid(c.resumeDirectMs)) waiting.push(elapsed);
+  }
+  const parts = [];
+  if (times.length) {
+    times.sort((a, b) => a - b);
+    const pct = p => formatExactNumber(times[Math.ceil(times.length * p) - 1]) + " ms";
+    parts.push("准备＋首文本 " + times.length + " 次", "P50 " + pct(0.5), "P95 " + pct(0.95));
+    const cohorts = [["连接首问", startup], ["等待预恢复", waiting], ["已预恢复", ready]];
+    for (const [key, group] of Object.entries(phases)) cohorts.push([phaseNames[key], group]);
+    for (const [label, group] of cohorts) {
+      if (!group.length) continue;
+      const mean = Math.round(group.reduce((a, b) => a + b, 0) / group.length);
+      parts.push(label + "均值 " + formatExactNumber(mean) + " ms（" + group.length + " 次）");
+    }
+  }
+  if (known) parts.push("缓存零命中 " + misses + "/" + known);
+  if (appended || fallback) parts.push("恢复追加 " + appended + " 次", "轻量回退 " + fallback + " 次");
+  if (!parts.length) return null;
+  return h("div", { style: { ...styles.muted, margin: "5px 0" } },
+    "常规对话首次成功调用 · " + parts.join(" · "));
+}
+
+function recentUsageDetails(rows) {
+  if (!rows?.length) return null;
+  const titles = rows.filter(row => row.purpose === "session-title");
+  const purposeLabel = value => value === "session-title" ? "自动标题"
+    : value === "conversation" ? "常规对话" : value === "other" ? "其他辅助" : "来源未标注";
+  const kinds = { initial: "首次", repair: "工具纠错", rebuild: "会话重建", failover: "容灾" };
+  const status = { pending: "处理中", success: "成功", failed: "失败", retried: "已重试", cancelled: "已取消" };
+  return h("details", { style: { borderTop: `1px solid ${theme.borderSubtle}`, paddingTop: 6 } },
+    h("summary", { style: { cursor: "pointer" } }, "最近用量明细（本次运行）"),
+    performanceSummary(rows),
+    titles.length ? h("div", { style: styles.muted }, "本列表标题小计：" + titles.length + " 笔 · " +
+      formatExactNumber(titles.reduce((sum, row) => sum + row.tokens, 0)) + " Token（已计入总量）") : null,
+    h("div", { style: { ...styles.muted, margin: "5px 0" } },
+      "仅列当前账号最近 8 次有用量回报的尝试。调用按本次运行编号，并非聊天轮次。账号用量包含标题，取消或失败也可能消耗 Token。会话恢复不保证模型缓存命中。读命中按缓存读取占全部输入的比例计算。发送准备含会话就绪及读图，不含模型回复。首事件（思考或文本）、ACP 首文本、请求完成均从发送起计，不能相加。首文本可能是工具协议，不等于界面正文。上下文诊断为本次桥接文本的 UTF-8 字节，不含附件、官方内部提示和已复用的前缀，不代表 Token。技能只统计已核对的目录。分组均值为准备＋首文本，不含宿主执行工具的时间。回传再调用单列，前台等候包含在恢复等待内。统计限上述窗口，连接首问与恢复分组可重叠，首文本可能含工具协议，未回报缓存不计入零命中率。系统、工具与增量短码仅限本次运行同账号对照，不代表服务端缓存键。"),
+    rows.map(item => h("div", {
+      key: item.turn + "-" + item.attempt,
+      style: { display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "space-between", padding: "3px 0" },
+    },
+    h("span", null, new Date(item.at).toLocaleTimeString("zh-CN", { hour12: false }),
+      ` · ${purposeLabel(item.purpose)} · 调用 #${item.turn} · 尝试 ${item.attempt} · ${kinds[item.kind]} · ${status[item.status]}`),
+    h("strong", null, formatExactNumber(item.tokens) + " tok"), attemptDetails(item), contextDetails(item.context, item.phase))),
+  );
+}
+
 function usageStatusSignature(data) {
   return JSON.stringify([
     data?.authenticated,
@@ -63,6 +267,7 @@ function usageStatusSignature(data) {
     data?.accountLabel,
     data?.tierName,
     data?.usage?.todayDate,
+    data?.recentUsage,
     data?.usage?.today?.requests,
     data?.usage?.today?.totalTokens,
     data?.usage?.total?.requests,
@@ -101,21 +306,53 @@ function AntigravityQuotaPill(props) {
   const [hovered, setHovered] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
   const [switchingId, setSwitchingId] = React.useState("");
+  const [switchError, setSwitchError] = React.useState("");
+  const [resetError, setResetError] = React.useState("");
   const wrapRef = React.useRef(null);
   const btnRef = React.useRef(null);
   const popoverRef = React.useRef(null);
   const mountedRef = React.useRef(true);
+  const pillAbortRef = React.useRef(null);
   const pillSwrTimerRef = React.useRef(null);
   const lastAutoQuotaAtRef = React.useRef(0);
   const lastUsageSigRef = React.useRef("");
+  const quotaRequestRef = React.useRef(0);
+  const resetRequestRef = React.useRef(0);
+  const usageRevisionRef = React.useRef(0);
 
   React.useEffect(() => {
     mountedRef.current = true;
-    const onSharedQuota = (quota) => setQuotaData(quota);
+    pillAbortRef.current = typeof AbortController === "function" ? new AbortController() : null;
+    const onSharedQuota = (quota, accountChange) => {
+      setQuotaData(quota);
+      if (accountChange) {
+        // 即使后来切回同一账号，旧操作也不能再写入错误或结束新一轮加载。
+        quotaRequestRef.current++;
+        resetRequestRef.current++;
+        setQuotaLoading(false);
+        setResetting(false);
+        if (accountChange.snapshot) {
+          lastUsageSigRef.current = "";
+          setInfo((previous) => usageFromAccountSnapshot(accountChange.snapshot, previous));
+        }
+        setQuotaSyncing(false);
+        setQuotaError("");
+        setSwitchError("");
+        setResetError("");
+      }
+    };
+    const onUsageReset = (id, usage) => {
+      usageRevisionRef.current++;
+      lastUsageSigRef.current = "";
+      setInfo((prev) => prev?.accountId === id ? { ...prev, usage, recentUsage: [] } : prev);
+    };
+    quotaStore.usageResetListeners.add(onUsageReset);
     sharedQuotaListeners.add(onSharedQuota);
     return () => {
       mountedRef.current = false;
+      pillAbortRef.current?.abort();
       sharedQuotaListeners.delete(onSharedQuota);
+      quotaStore.usageResetListeners.delete(onUsageReset);
       if (pillSwrTimerRef.current) {
         clearTimeout(pillSwrTimerRef.current);
         pillSwrTimerRef.current = null;
@@ -124,12 +361,13 @@ function AntigravityQuotaPill(props) {
   }, []);
 
   const loadQuota = React.useCallback(async (force = false) => {
+    const request = ++quotaRequestRef.current;
     if (mountedRef.current) {
       setQuotaLoading(true);
       if (force) setQuotaError("");
     }
     try {
-      const res = await loadSharedQuota(force);
+      const res = await loadSharedQuota(force, false, pillAbortRef.current?.signal);
       if (mountedRef.current && !res.discarded) {
         if (res.authRequired) {
           setQuotaData(null);
@@ -146,7 +384,7 @@ function AntigravityQuotaPill(props) {
         pillSwrTimerRef.current = setTimeout(() => {
           pillSwrTimerRef.current = null;
           if (!mountedRef.current) return;
-          void loadSharedQuota(false, true)
+          void loadSharedQuota(false, true, pillAbortRef.current?.signal)
             .then((fresh) => {
               if (!mountedRef.current || fresh.discarded) return;
               if (fresh.authRequired) {
@@ -163,12 +401,12 @@ function AntigravityQuotaPill(props) {
         }, 0);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && request === quotaRequestRef.current && err?.name !== "AbortError") {
         setQuotaError(err?.message || String(err));
         setQuotaSyncing(false);
       }
     } finally {
-      if (mountedRef.current) setQuotaLoading(false);
+      if (mountedRef.current && request === quotaRequestRef.current) setQuotaLoading(false);
     }
   }, []);
 
@@ -179,11 +417,14 @@ function AntigravityQuotaPill(props) {
   }, [open, quotaSyncing, loadQuota]);
 
   const loadUsage = React.useCallback(async () => {
+    const revision = usageRevisionRef.current;
     const serialAtStart = quotaStore.sharedQuotaAccountSerial;
     const accountAtStart = quotaStore.sharedQuotaAccountId;
     try {
-      const data = await callApi("/api/antigravity-acp/usage", "GET");
-      if (mountedRef.current && isCurrentQuotaResponse(serialAtStart, accountAtStart, data?.accountId)) {
+      const data = await callApi("/api/antigravity-acp/usage", "GET", undefined,
+        { signal: pillAbortRef.current?.signal });
+      if (mountedRef.current && revision === usageRevisionRef.current &&
+          isCurrentQuotaResponse(serialAtStart, accountAtStart, data?.accountId)) {
         const sig = usageStatusSignature(data);
         if (data?.authRevoked && quotaStore.sharedQuotaCache) clearSharedQuotaCache();
         if (sig !== lastUsageSigRef.current) {
@@ -228,10 +469,17 @@ function AntigravityQuotaPill(props) {
   const updatePopoverPosition = React.useCallback(() => {
     if (!btnRef.current || typeof window === "undefined") return;
     const rect = btnRef.current.getBoundingClientRect();
-    const width = 304;
+    const width = Math.min(304, window.innerWidth - 24);
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-    const bottom = Math.max(12, window.innerHeight - rect.top + 8);
-    setPopoverPos({ left, bottom });
+    // 限制的是整个弹窗（包含边框和内边距），错误行增长时只滚动内部。
+    const above = rect.top - 8;
+    const below = rect.bottom + 8;
+    if (above < 180 && window.innerHeight - below > above) {
+      setPopoverPos({ left, width, top: below, maxHeight: window.innerHeight - below - 12 });
+    } else {
+      const bottom = Math.max(12, window.innerHeight - above);
+      setPopoverPos({ left, width, bottom, maxHeight: window.innerHeight - bottom - 12 });
+    }
   }, []);
 
   // 仅在挂载或切回 Antigravity 供应商时拉取初始快照（切换轮询频率不再重复触发请求）
@@ -301,7 +549,8 @@ function AntigravityQuotaPill(props) {
     };
   }, [open, syncUsageAndQuotaIfNeeded, updatePopoverPosition]);
 
-  if (isForeignProvider || !info || (!info.authenticated && !info.authVerificationPending)) return null;
+  const wrongAccount = quotaStore.sharedQuotaAccountId && info?.accountId !== quotaStore.sharedQuotaAccountId;
+  if (isForeignProvider || wrongAccount || !info || (!info.authenticated && !info.authVerificationPending)) return null;
 
   const today = info.usage?.today || {
     requests: 0,
@@ -335,6 +584,7 @@ function AntigravityQuotaPill(props) {
     if (!acc?.id || acc.isActive || switchingId) return;
     const mutationToken = beginSharedMutation();
     setSwitchingId(acc.id);
+    setSwitchError("");
     try {
       if (pillSwrTimerRef.current) {
         clearTimeout(pillSwrTimerRef.current);
@@ -342,7 +592,7 @@ function AntigravityQuotaPill(props) {
       }
       const data = await callApi("/api/antigravity-acp/accounts/switch", "POST", { accountId: acc.id });
       if (!mountedRef.current || !isCurrentSharedMutation(mutationToken)) return;
-      syncQuotaAccount(data?.activeAccountId || acc.id);
+      syncQuotaAccount(data?.activeAccountId || acc.id, data);
       clearSharedQuotaCache();
       setQuotaSyncing(false);
       if (data?.quota?.rows?.length) {
@@ -359,7 +609,7 @@ function AntigravityQuotaPill(props) {
       }
     } catch (err) {
       if (mountedRef.current && isCurrentSharedMutation(mutationToken)) {
-        setQuotaError(err?.message || String(err));
+        setSwitchError(err?.message || String(err));
       }
     } finally {
       if (mountedRef.current) setSwitchingId("");
@@ -367,16 +617,26 @@ function AntigravityQuotaPill(props) {
   };
 
   const handleReset = async () => {
+    const request = ++resetRequestRef.current;
+    const accountId = quotaStore.sharedQuotaAccountId;
     setResetting(true);
+    setResetError("");
     try {
-      await callApi("/api/antigravity-acp/usage/reset", "POST", {});
-      await loadUsage();
+      const result = await callApi("/api/antigravity-acp/usage/reset", "POST", {});
+      if (!mountedRef.current || request !== resetRequestRef.current) return;
+      // 写入响应是已持久化的快照；不能依赖下一次 GET 成功才能显示。
+      quotaStore.publishUsageReset(accountId, result?.usage);
+      const fresh = await loadUsage();
+      if (mountedRef.current && request === resetRequestRef.current &&
+          fresh?.accountId === accountId && !result?.usage) {
+        quotaStore.publishUsageReset(accountId, fresh.usage);
+      }
     } catch (err) {
-      if (mountedRef.current) {
-        setQuotaError(err?.message || "清零本地统计失败，请稍后重试。");
+      if (mountedRef.current && request === resetRequestRef.current) {
+        setResetError(err?.message || String(err));
       }
     } finally {
-      if (mountedRef.current) setResetting(false);
+      if (mountedRef.current && request === resetRequestRef.current) setResetting(false);
     }
   };
 
@@ -407,10 +667,10 @@ function AntigravityQuotaPill(props) {
         "aria-label": "Antigravity 额度用量",
         style: {
           position: "fixed",
-          bottom: popoverPos.bottom,
-          left: popoverPos.left,
+          ...popoverPos,
+          boxSizing: "border-box",
+          overflowY: "auto",
           zIndex: 9999,
-          width: 304,
           padding: 14,
           borderRadius: 12,
           border: `1px solid ${theme.borderPrimary}`,
@@ -509,7 +769,7 @@ function AntigravityQuotaPill(props) {
                       },
                     },
                     h("span", { style: { color: theme.textTertiary } }, QUOTA_PERIOD_SHORT[row.period] || row.period),
-                    renderQuotaProgress(row.remaining, 5),
+                    renderQuotaProgress(row, label, "底部弹窗", 5),
                     h(
                       "strong",
                       {
@@ -525,9 +785,14 @@ function AntigravityQuotaPill(props) {
                 ),
               );
             })
-          : quotaError
-            ? h("span", { style: { fontSize: 11, color: theme.dangerText } }, quotaError)
-            : h("span", { style: { fontSize: 11, color: theme.textTertiary } }, "暂无云端额度数据，点击下方刷新"),
+          : !quotaError && h("span", { style: { fontSize: 11, color: theme.textTertiary } }, "暂无云端额度数据，点击下方刷新"),
+        (quotaError || switchError || resetError) && h(
+          "div",
+          { role: "alert", style: { ...styles.alertError, overflowWrap: "anywhere" } },
+          quotaError && h("div", null, "刷新额度失败：", quotaError),
+          switchError && h("div", null, "切换账号失败：", switchError),
+          resetError && h("div", null, "清零本地统计失败：", resetError),
+        ),
       ),
       h(
         "div",
@@ -549,6 +814,8 @@ function AntigravityQuotaPill(props) {
         h("span", null, formatExactNumber(today.inputTokens)),
         h("span", { style: styles.muted }, "今日缓存读取"),
         h("span", null, formatExactNumber(today.cacheReadTokens)),
+        h("span", { style: styles.muted }, "今日缓存写入"),
+        h("span", null, formatExactNumber(today.cacheWriteTokens)),
         h("span", { style: styles.muted }, "今日输出（含思考）"),
         h("span", null, formatExactNumber(today.outputTokens)),
       ),
@@ -567,6 +834,7 @@ function AntigravityQuotaPill(props) {
         h("span", { style: styles.muted }, "账号累计用量"),
         h("strong", null, `${formatCompactTokens(total.totalTokens)} tok (${total.requests} 次)`),
       ),
+      recentUsageDetails(info.recentUsage),
       pillAccounts.length >= 2 &&
         h(
           "div",
@@ -772,5 +1040,6 @@ function AntigravityQuotaPill(props) {
   );
 }
 
+exports.recentUsageDetails = recentUsageDetails;
 exports.AntigravityQuotaPill = AntigravityQuotaPill;
 exports.usageStatusSignature = usageStatusSignature;

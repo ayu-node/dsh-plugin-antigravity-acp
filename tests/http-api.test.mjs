@@ -11,6 +11,7 @@ import {
   parseSessionUpdate,
 } from '../lib/acp-client.js';
 import { AntigravityLlmAdapter } from '../lib/llm-adapter.js';
+import { manualCliBinaryPath } from '../lib/agy-binary.js';
 import { buildStatusSnapshot, registerAntigravityHttpApi } from '../lib/http-api.js';
 
 test('buildStatusSnapshot 正确汇总 CLI、登录与模型列表状态', async () => {
@@ -42,6 +43,8 @@ test('buildStatusSnapshot 正确汇总 CLI、登录与模型列表状态', async
 
   const snap = await buildStatusSnapshot(fakeManager, fakeAdapter);
   assert.equal(snap.ok, true);
+  assert.equal(snap.runtime.nodeVersion, process.versions.node);
+  assert.equal(snap.cli.manualBinPath, manualCliBinaryPath());
   assert.equal(snap.profileDir, 'C:\\mock\\profile');
   if (snap.cli.compatible) {
     assert.equal(snap.auth.authenticated, true);
@@ -929,7 +932,7 @@ test('阶段 1：限流自动切号（Auto-Failover）、智能余量选号与�
 
     // 通过 HTTP 路由开启限流自动切号
     const toggleResp = await routes.get('/api/antigravity-acp/failover/toggle').fetch({
-      async json() { return { enabled: true }; },
+      async text() { return JSON.stringify({ enabled: true }); },
     });
     const toggleData = await toggleResp.json();
     assert.equal(toggleData.settings.autoFailoverEnabled, true);
@@ -955,11 +958,47 @@ test('阶段 1：限流自动切号（Auto-Failover）、智能余量选号与�
 
     // 手动切回主账号后，旧的自动切号提示 lastFailover 应同步清空
     await routes.get('/api/antigravity-acp/accounts/switch').fetch({
-      async json() { return { accountId: 'default' }; },
+      async text() { return JSON.stringify({ accountId: 'default' }); },
     });
     const usageAfterManual = await routes.get('/api/antigravity-acp/usage').fetch({ url: 'http://127.0.0.1/api/antigravity-acp/usage' }).then((r) => r.json());
     assert.equal(usageAfterManual.lastFailover, null);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('目录失败只在当前账号负缓存期间提供分类，成功、清理和切号后不误报', async () => {
+  let detail;
+  const manager = { profileDir: 'test-owner', async fetchCatalog() {
+    if (detail) throw Error(detail);
+    return {};
+  }};
+  const adapter = new AntigravityLlmAdapter(manager);
+  try {
+    for (const [message, kind] of [['HTTP 429','limited'], ['quota exhausted','quota'], ['ETIMEDOUT','connection'], ['invalid_grant','expired']]) {
+      detail = message;
+      assert.deepEqual(await adapter.refreshModels(), []);
+      assert.equal(adapter.catalogIssue, kind);
+      manager.profileDir = 'other';
+      assert.equal(adapter.catalogIssue, undefined);
+      manager.profileDir = 'test-owner';
+      adapter.clearModels();
+      assert.equal(adapter.catalogIssue, undefined);
+    }
+    detail = 'ETIMEDOUT'; await adapter.refreshModels();
+    detail = ''; await adapter.refreshModels();
+    assert.equal(adapter.catalogIssue, undefined);
+  } finally { adapter.dispose(); }
+});
+
+test('设置明细按当前账号取最近八笔', async () => {
+  const manager = { config: {}, profileDir: 'mock', getLoginState: () => ({ authenticated: true }) };
+  const adapter = { usageJournal: { list(id) {
+    assert.equal(id, 'active');
+    return Array.from({ length: 12 }, (_, index) => ({ turn: 12 - index }));
+  } } };
+  const snap = await buildStatusSnapshot(manager, adapter, {
+    skipModelProbe: true, accountStore: { list: () => ({ activeAccountId: 'active', accounts: [] }) },
+  });
+  assert.deepEqual(snap.recentUsage.map(row => row.turn), [12,11,10,9,8,7,6,5]);
 });

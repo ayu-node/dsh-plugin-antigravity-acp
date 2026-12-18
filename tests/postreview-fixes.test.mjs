@@ -43,7 +43,12 @@ test('an old debounced write cannot overwrite a newer disk revision', async () =
     old.recordUsage({ inputTokens: 2 });
     const newer = new AntigravityAccountStore(options);
     const added = newer.add('newer account');
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // Wait for the debounced write AND its asynchronous filesystem work on busy runners.
+    const deadline = performance.now() + 5000;
+    while (old.getPersistenceStatus().pendingWrite && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(old.getPersistenceStatus().pendingWrite, false, 'stale write did not settle');
     assert.equal(new AntigravityAccountStore(options).list().accounts.some((a) => a.id === added.id), true);
     assert.match(old.getPersistenceStatus().error, /另一个插件实例/);
     old.dispose();

@@ -57,11 +57,13 @@ test('force request upgrades a concurrent non-forced refresh and older result ca
     assert.deepEqual(calls, [false]);
     const forcedPromise = getQuota(handler, '?force=1');
     await Promise.resolve();
+    assert.deepEqual(calls, [false]);
+    releases.get(false)();
+    await new Promise(setImmediate);
     assert.deepEqual(calls, [false, true]);
     releases.get(true)();
     const forced = await forcedPromise;
     assert.equal(forced.quota.rows[0].remaining, 90);
-    releases.get(false)();
     await new Promise(setImmediate);
     const current = await getQuota(handler);
     assert.equal(current.quota.rows[0].remaining, 90);

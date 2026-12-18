@@ -1,6 +1,7 @@
+import { validateRelease } from './release-policy.mjs';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildClientBundle, CLIENT_MODULES } from './build-client.mjs';
 
@@ -257,6 +258,31 @@ export function runConstraintChecks(rootDir = DEFAULT_ROOT) {
 
   // 4. 校验 lib/client.js 与 src/client/*.js 同步
   if (rootDir === DEFAULT_ROOT) {
+    const readme = readFileSync(join(rootDir, 'README.md'), 'utf8');
+    const market = JSON.parse(readFileSync(join(rootDir, 'market-index.json'), 'utf8'));
+    try {
+      validateRelease(pkg, market);
+      const english = readFileSync(join(rootDir, 'README.en.md'), 'utf8');
+      for (const text of [readme, english]) {
+        if (!text.split(/\r?\n/u)[0].endsWith('(v' + pkg.version + ')')) throw Error('README version');
+      }
+      const node = /\*\*Node\.js\*\*[^\n]*?`([^`]+)`/u.exec(readme)?.[1];
+      if (node?.replace(/\s+/gu, '') !== pkg.engines.node) throw Error('Node.js requirement');
+      if (!readFileSync(join(rootDir, 'CHANGELOG.md'), 'utf8').includes('## ' + pkg.version + ' ')) {
+        throw Error('missing changelog entry');
+      }
+    } catch (error) {
+      errors.push('[metadata] ' + error.message);
+    }
+    const screenshots = JSON.parse(readFileSync(join(rootDir, 'screenshots.json'), 'utf8'));
+    for (const name of screenshots) {
+      const full = typeof name === 'string' ? resolve(rootDir, name) : '';
+      const validFile = typeof name === 'string' && !isAbsolute(name) &&
+        full.startsWith(resolve(rootDir) + sep) && existsSync(full) && statSync(full).isFile();
+      if (!validFile) {
+        errors.push(`[metadata] screenshots.json 文件不存在或路径不合法: ${name}`);
+      }
+    }
     const built = buildClientBundle();
     const current = readFileSync(join(rootDir, 'lib', 'client.js'), 'utf8').replace(/\r\n/gu, '\n');
     if (current !== built) {
@@ -285,7 +311,19 @@ export function runConstraintChecks(rootDir = DEFAULT_ROOT) {
   return { ok: errors.length === 0, errors, checkedFiles };
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false;
+  const canonical = (path) => {
+    try { return realpathSync(path); } catch { return resolve(path); }
+  };
+  const modulePath = canonical(fileURLToPath(metaUrl));
+  const argPath = canonical(argv1);
+  return process.platform === 'win32'
+    ? modulePath.toLowerCase() === argPath.toLowerCase()
+    : modulePath === argPath;
+}
+
+const isMain = isMainModule(import.meta.url, process.argv[1]);
 if (isMain) {
   const result = runConstraintChecks();
   if (!result.ok) {

@@ -1,0 +1,203 @@
+[
+  {
+    "name": "agent_teams_reassign_task",
+    "description": "Atomically retry, reassign, or let the captain take over one ready unfinished/failed task. The old attempt is revoked before its member is interrupted, so late updates cannot overwrite the new owner. Use assignee=\"captain\" only when you will finish that task in this turn; a captain can own only one unfinished takeover at a time, and an unfinished takeover returns to the member pool when the captain becomes idle.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "description": "Task to retry/reassign."
+        },
+        "assignee": {
+          "type": "string",
+          "description": "Active member name, or \"captain\" for captain takeover."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the task is being retried or reassigned."
+        }
+      },
+      "required": [
+        "task_id",
+        "assignee"
+      ]
+    }
+  },
+  {
+    "name": "agent_teams_resume",
+    "description": "Explicitly resume a paused or halted team. Requires a non-empty reason. Paused teams revive unfinished members with preserved conversation history; halted teams schedule still-pending work without recreating cancelled tasks.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "Why the team is being resumed."
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "agent_teams_status",
+    "description": "Team snapshot: members with live activity and tasks with status/assignee/dependencies/output. Captains also see every team mailbox; members see only their own inbox. Use after mailbox progress deliveries or for an explicit status request. After dispatch, end your turn while members work; do not repeatedly poll.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "schedule_edit",
+    "description": "Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Task id."
+        },
+        "action": {
+          "type": "string",
+          "description": "update applies the provided fields, at least one; delete removes the task.",
+          "enum": [
+            "update",
+            "delete"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "New instruction delivered at each occurrence."
+        },
+        "rrule": {
+          "type": "string",
+          "description": "New recurrence in the schedule_create rrule format."
+        },
+        "target": {
+          "type": "string",
+          "description": "Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset. Choices are the same as schedule_create.",
+          "enum": [
+            "this_session",
+            "new_once",
+            "new"
+          ]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule."
+        },
+        "expectedUpdatedAt": {
+          "type": "string",
+          "description": "updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes."
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "workflow",
+    "description": "Run a JavaScript workflow script that orchestrates subagents at scale. Use this for work that fans out across many independent pieces — an audit over many files, a migration, multi-angle research, adversarial verification of findings — where you write the orchestration as a script instead of delegating turn by turn.\n\nScript-body hooks:\n- `agent(prompt, opts?): Promise<any>` — run one subagent to completion. Without `opts.schema` it resolves to the child's final text; with `opts.schema` (an object-rooted JSON Schema using ONLY type/properties/required/additionalProperties/items/enum/const/oneOf) it resolves to the validated object. Resolves `null` when the child fails (filter with `.filter(Boolean)`). Other opts: `label` (display), `phase` (progress group), and independent `provider`/`model` LLM target overrides.\n- `pipeline(items, ...stages): Promise<any[]>` — run each item through the stages independently with NO barrier between stages (prefer this for multi-stage work). Each stage receives `(prev, item, index)`. A stage throw drops that ITEM to `null` and skips its remaining stages.\n- `parallel(thunks): Promise<any[]>` — run zero-argument functions concurrently and await ALL of them (a barrier; use only when a stage genuinely needs every prior result together). A throwing thunk resolves to `null`.\n- `phase(title)` — start a progress phase; `log(message)` — narrate progress; `args` — the tool call's `args` input, verbatim.\n\nMisused hooks (bad arguments, unknown options, unsupported schemas, tripped caps) end the whole script instead of producing `null`. The script has no filesystem, network, timer, or Node.js APIs; the agents do the work.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "string",
+          "description": "The plain JavaScript body, not TypeScript and without an `export const meta` statement; top-level await is allowed. End with `return <value>`; the JSON-serializable value is this tool's result."
+        },
+        "meta": {
+          "type": "object",
+          "description": "The workflow identity as plain JSON, not code.",
+          "additionalProperties": true,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Short kebab-case workflow name."
+            },
+            "description": {
+              "type": "string",
+              "description": "One-line description of what the workflow does."
+            },
+            "whenToUse": {
+              "type": "string",
+              "description": "Optional guidance on when this workflow applies."
+            },
+            "phases": {
+              "type": "array",
+              "description": "Optional phase declarations matched by phase() calls.",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "description": "The phase title phase() calls match by exact string."
+                  },
+                  "detail": {
+                    "type": "string",
+                    "description": "Optional one-line description of the phase."
+                  },
+                  "provider": {
+                    "type": "string",
+                    "description": "Optional provider override this phase is expected to use."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Optional model override this phase is expected to use."
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          },
+          "required": [
+            "name",
+            "description"
+          ]
+        },
+        "args": {
+          "type": "object",
+          "description": "Optional JSON input exposed to the script as the `args` global (wrap a bare list as a field, e.g. {\"files\": [...]}).",
+          "additionalProperties": true
+        },
+        "run_in_background": {
+          "type": "boolean",
+          "description": "Run as a background job: return a job id immediately instead of waiting; the return value arrives with the completion notice."
+        }
+      },
+      "required": [
+        "script",
+        "meta"
+      ]
+    }
+  },
+  {
+    "name": "glob",
+    "description": "Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result keeps the first paths and reports where the complete list was saved.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Glob pattern to match file paths against (e.g. \"**/*.ts\", \"src/**/*.test.js\"). A pattern with no \"/\" matches the basename at any depth, so \"*\" and \"*.ts\" both search the whole tree; include a separator to anchor the depth."
+        },
+        "path": {
+          "type": "string",
+          "description": "Directory to search in. Defaults to the session workspace; a relative path resolves against it."
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  }
+]

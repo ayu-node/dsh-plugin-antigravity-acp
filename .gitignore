@@ -8,3 +8,4 @@ profiles/
 bin/
 .env
 .env.*
+/dist/
