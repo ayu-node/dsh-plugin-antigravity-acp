@@ -44,6 +44,10 @@ const manifests = new Map([
   ['7dd8ed51d3a56d7a3a4a014cdf4ef8bfabb835b65cdd68d1fd14874fb6ad2d19', '0.9.3-rc.1'],
   ['6f477c9133c8556a1700e22b4e9ce637c9d88de4bc697a90e84b8d66fa03b169', '0.9.3-rc.2'],
   ['d882661aea9e41db62405575541a2d6bd13dfea053e8a5bcec1214bacd67df3a', '0.9.3-rc.2'],
+  // RC.6 source (LF/CRLF) and reviewed packed descriptor.
+  ['5d040f6315d9e3ca3906d43aeee27476ddef0976fac4b433d49e0c2cf8d03a29', '0.9.3-rc.6'],
+  ['23ff034fc8c80f10d01e2983bb7664f75094954d8913f2acee716addc1d69d5f', '0.9.3-rc.6'],
+  ['cc52503d765a5853374e2867c0c6f4d2f503e1a04db0fdf5e6cf1c36bc49d4d0', '0.9.3-rc.6'],
   // RC.5 source (LF/CRLF) and reviewed packed descriptor.
   ['0b72f6efa6347549d6b66fdc350639c3e6b80e3c187d79618d233602605948d2', '0.9.3-rc.5'],
   ['beb03b1012a00351ba803541e1094d9026e32f75ebb93ee7ae6451ec1fb882b7', '0.9.3-rc.5'],
@@ -82,7 +86,9 @@ export function stagePrevious(active, folder) {
   writeFileSync(join(active, 'package.json'), info, { flag: 'wx' });
   // Pin the historical runtime separately from this release.
   const frozen = { ...runtime };
-  if (origin === '0.9.3-rc.5') {
+  if (origin === '0.9.3-rc.6') {
+    frozen['lib/llm-adapter.js'] = '186143cd412155f0c0d7195c1e43fe9875a9b3d4ce436f23925820404a75145a';
+  } else if (origin === '0.9.3-rc.5') {
     frozen['lib/llm-adapter.js'] = '993580f463b9bbe080cd498a4f58f8380fe39234fd2e9ca6e84cd60434432b76';
   } else {
     applyLegacyPins(frozen, origin, folder);

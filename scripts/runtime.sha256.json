@@ -24,7 +24,7 @@
   "lib/features/registry.js": "5a7dd41353ed572b9dd8de63c03e33611b9f2b59b1e0799c3040395d14f0bc33",
   "lib/http-api.js": "03c5c3225e38fcbdf8c9011422fa7cac2c99ec5f5a6427c5bea35fc1e5b96d83",
   "lib/index.js": "8b17f9c97d8dfdf562dfb596505d30f30891eb08cbc5e769c0ab7f5fea2c956a",
-  "lib/llm-adapter.js": "186143cd412155f0c0d7195c1e43fe9875a9b3d4ce436f23925820404a75145a",
+  "lib/llm-adapter.js": "dee41d3548aa2ae75744233313b82be5d3b16aa447818d167e1f8f0d9bd94447",
   "lib/quota.js": "4aa68316cb93791b3185d3fb83f29cf0b575239d90549db5e6658da537ec1593",
   "lib/services/account-coordinator.js": "17615f72d02f7e6dc818097943755d50638c97faf6d500ecbcf0481bde071736",
   "lib/services/llm/context-optimizer.js": "aae611993550bf4c58616acff6047f61354e8716cc6de51b7dfbcd429b2c8248",

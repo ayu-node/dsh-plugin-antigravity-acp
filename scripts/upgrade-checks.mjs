@@ -53,7 +53,7 @@ export function activateFixture(dir, check, boot) {
   }
 }
 
-const previousBetas = ['0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5'];
+const previousBetas = ['0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5', '0.9.3-rc.6'];
 export function lacksFailover(version) {
   return version === '0.7.0' || version === '0.7.2';
 }

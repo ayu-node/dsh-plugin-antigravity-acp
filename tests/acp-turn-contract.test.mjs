@@ -2718,3 +2718,76 @@ for (const [name, messages, expected] of [
     if (messages.includes(catalogNote)) assert.ok(prompt.includes('demo'));
   });
 }
+
+// DSH attaches an unwrapped clock after the wrapped context on a new chat.
+// Keep the system persona synthetic; the adapter must neither invent nor strip it.
+const clock7 = {role:'user', source:{kind:'time-context'}, content:[{type:'text', text:'Clock: synthetic'}]};
+const runtime7 = hostNote('runtime-context', 'demo runtime');
+const question7 = text => ({role:'user', source:{kind:'user'}, content:[{type:'text', text}]});
+const system7 = {role:'system', content:[{type:'text', text:'[SampleRole]'}]};
+const tail7 = [runtime7, catalogNote, clock7];
+
+for (const [name, request, expected] of [
+  ['natural', recursiveSearch.content, '**/single/**/card-*.txt'],
+  ['named', failedFirstTurn, '**/single/**/card-*.txt'],
+  ['direct', '查找根目录 single 直下的 tag-*.txt 文件', '**/sub/*.txt'],
+  ['arithmetic', '只计算 20+3', ''],
+  ['explicit', '递归查找文件，pattern="log-*.txt"', ''],
+]) {
+  test('RC.7: same guidance on first and next request: '+name, async t => {
+    const f = beta11Fixture(t), q = question7(request), opts = {tools:[nativeGlob]};
+    const messages = [system7, q, ...tail7];
+    await f.run(messages, opts);
+    const firstText = f.prompts[0].prompt[0].text;
+    assert.ok(firstText.includes('Clock: synthetic') && firstText.includes('demo runtime'));
+    assert.equal(firstText.split('[SampleRole]').length, 2);
+    const bytes = usage12(f).hintBytes ?? 0;
+    assert.equal(bytes > 0, Boolean(expected));
+    if (expected) assert.ok(firstText.startsWith('DSH glob') && firstText.includes(expected));
+    await f.run([...messages, answer('ok'), q], opts);
+    const delta = f.prompts[1].prompt[0].text;
+    assert.equal(f.created.length, 1);
+    assert.equal(f.prompts.length, 2);
+    assert.equal(usage12(f).hintBytes ?? 0, bytes);
+    assert.equal(delta.includes('Clock: synthetic'), false);
+    assert.equal(delta.includes('[SampleRole]'), false);
+    if (expected) assert.equal(delta.split('[user]')[0], firstText.split('[system]')[0]);
+  });
+}
+
+const search7 = question7(recursiveSearch.content);
+for (const [name, messages] of [
+  ['no companion', [search7, clock7]],
+  ['no user source', [recursiveSearch, ...tail7]],
+  ['unknown kind', [search7, runtime7, {...clock7, source:{kind:'other'}}]],
+  ['intervening reply', [search7, answer('ok'), ...tail7]],
+  ['intervening tool', [search7, {role:'tool', toolCallId:'g', content:'ok'}, ...tail7]],
+  ['multiple blocks', [search7, runtime7, {...clock7, content:[...clock7.content, ...clock7.content]}]],
+  ['broken wrapper', [search7, runtime7, {...clock7, content:'<system-reminder>partial'}]],
+  ['malformed runtime', [search7, {...runtime7, content:'not wrapped'}, clock7]],
+  ['clock is not request', [question7('2+3'), runtime7, {...clock7, content:search7.content}]],
+  ['newer user', [search7, ...tail7, question7('2+3')]],
+]) {
+  test('RC.7: do not infer glob from history or metadata: '+name, async t => {
+    const f = beta11Fixture(t);
+    await f.run(messages, {tools:[nativeGlob]});
+    assert.equal(usage12(f).hintBytes ?? 0, 0);
+    assert.ok(!f.prompts[0].prompt[0].text.startsWith('DSH glob'));
+  });
+}
+
+for (const marked of [true,false]) {
+  test('RC.7: host system marker is context, not output decoration: '+marked, async t => {
+    const f = fixture(t);
+    f.client.respond = emit => {
+      if (marked) { emit('[Sam'); emit('pleRole] '); }
+      emit('23');
+      return {};
+    };
+    const events = await f.run([system7, question7('20+3'), ...tail7], {tools:[nativeGlob]});
+    const value = (marked ? '[SampleRole] ' : '') + '23';
+    assert.equal(events.filter(e=>e.type==='text-delta').map(e=>e.text).join(''), value);
+    assert.equal(events.find(e=>e.type==='block-end' && e.block.type==='text').block.text, value);
+    assert.equal(f.prompts[0].prompt[0].text.split('[SampleRole]').length, 2);
+  });
+}

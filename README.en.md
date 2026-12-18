@@ -1,6 +1,6 @@
-# Antigravity ACP · Local candidate (v0.9.3-rc.6)
+# Antigravity ACP · Local candidate (v0.9.3-rc.7)
 
-**Private release candidate, not published.** RC.4 corrects historical archive checks and test line endings. Runtime files match RC.3. Use an isolated test environment and back up the old package and data separately. Marketplace installation does not install this build.
+**Private release candidate, not published.** RC.7 handles a trailing host clock when selecting the initial glob hint without rewriting messages or responses. Use an isolated test environment and back up the old package and data separately. Marketplace installation does not install this build.
 
 Unused warm-up sessions expire after 10 minutes via the existing idle timer, with no automatic refill on expiry. The 15-minute idle policy for regular chats is unchanged.
 

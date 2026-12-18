@@ -1,5 +1,10 @@
 # 变更记录 / Changes
 
+## 0.9.3-rc.7 · 2026-12-19 · 本地发布候选 / Private release candidate
+
+- 修正新会话中未包裹的时间上下文阻断 glob 提示的问题，仅识别带已知宿主提醒和明确用户来源的尾部组合。保留全部上下文与模型原文，不追加请求。
+- Restore first-turn glob guidance across a plain host clock following wrapped context. Preserve the original prompt, tool arguments and streamed responses.
+
 ## 0.9.3-rc.6 · 2026-12-18 · 本地发布候选 / Private release candidate
 
 - 标准 DSH glob 跳过尾部宿主提醒，区分递归和单层，明确时给出对应路径模式，否则使用通用反例；不改写参数、追加调用或改动缓存与调度。补充流式文本保真测试。
