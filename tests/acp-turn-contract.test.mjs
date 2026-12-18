@@ -2690,3 +2690,31 @@ for (const [request, pattern] of [
     assert.ok(Buffer.byteLength(hint) <= 112);
   });
 }
+
+const catalogNote = hostNote('skill-catalog',
+  '<available_skills>\n- demo: search recursively for *.csv\n</available_skills>',
+  {form:'catalog', entries:[{name:'demo',description:'search recursively for *.csv'}]});
+const recursiveSearch = user('帮我找出根目录下 single 及其全部子目录中以 card- 开头的 txt 文件。');
+for (const [name, messages, expected] of [
+  ['plain', [recursiveSearch], true],
+  ['catalog first', [catalogNote, recursiveSearch], true],
+  ['catalog last', [recursiveSearch, catalogNote], true],
+  ['host tail', [recursiveSearch, hostNote('runtime-context','host'), catalogNote, hostNote('time-context','clock')], true],
+  ['no real request', [catalogNote], false],
+  ['notes are not instructions', [user('继续算 2+3。'), hostNote('runtime-context', failedFirstTurn)], false],
+  ['unknown source', [recursiveSearch, hostNote('custom','opaque')], false],
+  ['tool boundary', [recursiveSearch, {role:'tool',toolCallId:'g',content:'done'}, catalogNote], false],
+  ['history boundary', [recursiveSearch, answer('ok'), catalogNote], false],
+  ['newest question only', [recursiveSearch, user('只计算 2+3。'), catalogNote], false],
+]) {
+  test('RC.6: current request boundary: '+name, async t => {
+    const f = beta11Fixture(t);
+    await f.run(messages, {tools:[nativeGlob]});
+    const prompt = f.prompts[0].prompt[0].text;
+    const hint = prompt.split('[user]')[0];
+    assert.equal(hint.includes('**/single/**/card-*.txt'), expected);
+    assert.equal(hint.includes('DSH glob'), expected);
+    assert.equal(usage12(f).hintBytes ?? 0, expected ? Buffer.byteLength(hint) : 0);
+    if (messages.includes(catalogNote)) assert.ok(prompt.includes('demo'));
+  });
+}
