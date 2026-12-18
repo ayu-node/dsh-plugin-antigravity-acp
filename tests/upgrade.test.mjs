@@ -18,7 +18,7 @@ test('upgrade: sync, flush and dispose stores use the right persistence contract
   for (const [versions, expected] of [
     [['0.7.0', '0.7.2'], []],
     [['0.8.0', '0.8.1'], ['flush']],
-    [['0.8.2', '0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5'], ['dispose']],
+    [['0.8.2', '0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5', '0.9.3-rc.6'], ['dispose']],
   ]) {
     for (const v of versions) {
       const calls = [];
@@ -96,8 +96,8 @@ test('upgrade: old 0.7 sources are upgradeable but not lossless rollback targets
   }
 });
 test('upgrade: only known preference-compatible rollback targets are accepted', () => {
-  for (const v of ['0.8.0', '0.8.1', '0.8.2', '0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4']) assert.equal(checkRollback(v), v);
-  for (const v of ['', 'latest', '0.7.1', '0.9.2', '0.9.3-rc.5', '1.0.0', 'constructor']) {
+  for (const v of ['0.8.0', '0.8.1', '0.8.2', '0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5']) assert.equal(checkRollback(v), v);
+  for (const v of ['', 'latest', '0.7.1', '0.9.2', '0.9.3-rc.6', '1.0.0', 'constructor']) {
     assert.throws(() => checkRollback(v), /Unverified/u);
   }
 });
@@ -108,7 +108,7 @@ test('upgrade: recognize the packaged RC.2 descriptor, not just its source tree'
   assert.equal(previousVersion(Buffer.from(archiveFixture)), '0.9.3-rc.2');
 });
 test('upgrade: historical archives with distinct descriptors are recognized', () => {
-  for (const version of ['0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.3', '0.9.3-rc.4']) {
+  for (const version of ['0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5']) {
     const data = archiveFixture.replace('"0.9.3-rc.2"', JSON.stringify(version));
     assert.equal(previousVersion(Buffer.from(data)), version);
   }
@@ -136,5 +136,19 @@ test('release engineering: previously mixed test sources have LF endings', () =>
   for (const file of ['acp-image-frame', 'acp-turn-contract', 'quota-interactions']) {
     const source = readFileSync(new URL('./' + file + '.test.mjs', import.meta.url), 'utf8');
     assert(!source.includes('\r') && /[^\n]\n$/u.test(source), file);
+  }
+});
+test('upgrade: RC.6 keeps the Beta.9 dual archive check scoped to the supplied folder', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-legacy-path-'));
+  try {
+    const active = join(dir, 'active');
+    mkdirSync(active);
+    writeFileSync(join(dir, 'package.json'), archiveFixture.replace('"0.9.3-rc.2"', '"0.9.3-beta.9"'));
+    // Missing variant input must fail closed at the archived manager, not the working tree.
+    assert.throws(() => stagePrevious(active, dir), {
+      code: 'ENOENT', path: join(dir, 'lib/acp-client.js'),
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

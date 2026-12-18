@@ -2602,3 +2602,61 @@ test('RC2: full history reuses one session, bounds journal and detaches update l
   assert.equal(rows.length, 64);
   assert.ok(rows.every(r => r.context.sessionSource === 'reuse' && r.context.historyState === 'matched'));
 });
+
+// Exercise the ACP boundary, not the model's probabilistic decision.
+const failedFirstTurn = '只在 D:/lab 使用一次只读 glob，递归找出根目录 single 中所有以 card- 开头的 .txt 文件，包含更深层。不读文件，不使用别的工具。只给出相对路径。';
+for (const [name, text, expected, opts] of [
+  ['first turn', failedFirstTurn, 'recursive'],
+  ['no tool name', '帮我找出根目录 single 及其全部子目录中以 card- 开头的 txt 文件，只列相对路径。', 'recursive'],
+  ['nested', '把 single 文件夹里所有以 card- 开头的文本文件列出来，包含更深层。', 'recursive'],
+  ['both levels', '列出 single 直下及各级子目录中的 tag-*.txt，排除其他同名目录。', 'recursive'],
+  ['direct', '请找出 single 第一层以 card- 开头的 txt 文件。', 'direct'],
+  ['negative', '列出 single 直下的 txt 文件，不要递归。', 'direct'],
+  ['excluded', '请查找 single 文件夹里的 *.txt，不含任何子目录。', 'direct'],
+  ['exclude deep', '只找 single 目录第一层的 card-*.txt，不含更深层。', 'direct'],
+  ['directories only', '请递归列出所有子目录。', 'none'],
+  ['explicit pattern', '用 glob 递归查找，严格使用 pattern="single/**/card-*.txt"。', 'none'],
+  ['custom tool', failedFirstTurn, 'none', {tools:[{...nativeGlob, description:'custom'}]}],
+  ['title', failedFirstTurn, 'none', {purpose:'session-title'}],
+  ['no tools', '不用工具，解释递归查找 txt 文件的原理。', 'none'],
+  ['unrelated', '解释递归函数怎样处理文本文件。', 'none'],
+  ['history only', '继续算 12+5。', 'none'],
+]) {
+  test('RC.6: file search guidance: '+name, async t => {
+    const f = fixture(t);
+    const messages = name === 'history only' ? [user(failedFirstTurn), answer('ok'), user(text)] : [user(text)];
+    await f.run(messages, {tools:[nativeGlob], ...opts});
+    assert.equal(f.prompts.length, 1);
+    const body = f.prompts[0].prompt[0].text;
+    assert.ok(body.includes(text));
+    const guidance = body.split('[user]')[0];
+    assert.equal(guidance.includes('**/sub/*.txt'), expected === 'direct');
+    assert.equal(guidance.includes('**/sub/**/*.txt'), expected === 'recursive');
+    if (expected === 'recursive') {
+      assert.ok(guidance.includes('sub/**/*.txt 会漏查'));
+      assert.ok(Buffer.byteLength(guidance) <= 112);
+    }
+  });
+}
+
+for (const history of [false, true]) for (const incoming of [false, true]) {
+  test('RC.6: preserve split reply; history='+history+' incoming='+incoming, async t => {
+    const f = fixture(t);
+    const marker = '[DemoRole]';
+    const question = user('只列路径。');
+    const prior = [...first, answer((history ? marker : '')+'old'), question];
+    const result = (incoming ? marker : '')+'single/tag-a.txt';
+    f.client.respond = emit => {
+      for (const text of [result.slice(0,3), result.slice(3,7), result.slice(7)]) emit(text);
+      return {};
+    };
+    const opts = {tools:[nativeGlob]};
+    const events = await f.run(prior, opts);
+    assert.equal(events.filter(e=>e.type==='text-delta').map(e=>e.text).join(''), result);
+    assert.equal(f.prompts[0].prompt[0].text.includes(marker), history);
+    assert.ok(!f.created[0]?.includes(marker));
+    await f.run([...prior, answer(result), user('继续。')], opts);
+    assert.equal(f.created.length, 1);
+    assert.ok(!f.prompts[1].prompt[0].text.includes(marker));
+  });
+}

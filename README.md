@@ -1,4 +1,4 @@
-# dsh-plugin-antigravity-acp (v0.9.3-rc.5)
+# dsh-plugin-antigravity-acp (v0.9.3-rc.6)
 
 **本地候选版，未发布。** RC.4 沿用 RC.3 的全部运行文件，修正历史归档验收与测试文件换行。市场安装不会得到本候选版。请在独立环境中验证，不与日常账号、配置或旧版本混用。
 

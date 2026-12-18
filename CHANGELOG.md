@@ -1,5 +1,10 @@
 # 变更记录 / Changes
 
+## 0.9.3-rc.6 · 2026-12-18 · 本地发布候选 / Private release candidate
+
+- 标准 DSH glob 在自然文件查询中区分递归和单层，补充漏查反例；不改写参数、追加调用或改动缓存与调度。补充流式文本保真测试。
+- Clarify recursive versus direct file searches without rewriting arguments or retrying. Add split-response fidelity tests.
+
 ## 0.9.3-rc.5 · 2026-12-18 · 本地发布候选 / Private release candidate
 
 - 仅为已识别的 DSH glob 补充递归子目录写法与目录前缀核对，保留直下文件提示。未改写工具参数，未增加调用或重试。

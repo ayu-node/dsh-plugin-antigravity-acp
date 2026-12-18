@@ -44,6 +44,10 @@ const manifests = new Map([
   ['7dd8ed51d3a56d7a3a4a014cdf4ef8bfabb835b65cdd68d1fd14874fb6ad2d19', '0.9.3-rc.1'],
   ['6f477c9133c8556a1700e22b4e9ce637c9d88de4bc697a90e84b8d66fa03b169', '0.9.3-rc.2'],
   ['d882661aea9e41db62405575541a2d6bd13dfea053e8a5bcec1214bacd67df3a', '0.9.3-rc.2'],
+  // RC.5 source (LF/CRLF) and reviewed packed descriptor.
+  ['0b72f6efa6347549d6b66fdc350639c3e6b80e3c187d79618d233602605948d2', '0.9.3-rc.5'],
+  ['beb03b1012a00351ba803541e1094d9026e32f75ebb93ee7ae6451ec1fb882b7', '0.9.3-rc.5'],
+  ['d46c87563a8c5207a08b270ffabcd2ca0782c541c4c168127530eddc43a48c1b', '0.9.3-rc.5'],
   // RC.4 source (LF/CRLF) and reviewed packed descriptor.
   ['4c2fa43bad2571884b07c8481459688a9f32f50adb9d38578bafd7c3db85fb59', '0.9.3-rc.4'],
   ['3e6a5ae4821415e7ac0932cf627fa0ca4310a32319b294c230fdb9babedcc7fc', '0.9.3-rc.4'],
@@ -78,6 +82,21 @@ export function stagePrevious(active, folder) {
   writeFileSync(join(active, 'package.json'), info, { flag: 'wx' });
   // Pin the historical runtime separately from this release.
   const frozen = { ...runtime };
+  if (origin === '0.9.3-rc.5') {
+    frozen['lib/llm-adapter.js'] = '993580f463b9bbe080cd498a4f58f8380fe39234fd2e9ca6e84cd60434432b76';
+  } else {
+    applyLegacyPins(frozen, origin, folder);
+  }
+  for (const [file, hash] of Object.entries(frozen)) {
+    const data = readFileSync(join(folder, file));
+    assert.equal(digest(data), hash, file);
+    mkdirSync(join(active, file, '..'), { recursive: true });
+    writeFileSync(join(active, file), data, { flag: 'wx' });
+  }
+  return origin;
+}
+
+function applyLegacyPins(frozen, origin, folder) {
   frozen['lib/services/llm/context-optimizer.js'] = 'd7108cca6c7d091ad29c7cc15a74f7a4a5d28400a723350d53db96c61f17c844';
   frozen['lib/client.js'] = '1a50c15b163697f34c0958e8959fecdf9b28d1f790565a70000955d926d62185';
   frozen['lib/services/llm/usage-journal.js'] = '5a13384b467cd3512578e77a16d0b7fa0998b33764c436990db05ce086dd8a8a';
@@ -167,11 +186,4 @@ export function stagePrevious(active, folder) {
         : '4264dbf4f2b27863d9099e0473539644798b9a980f8f97b72b82e445db4960c0';
     }
   }
-  for (const [file, hash] of Object.entries(frozen)) {
-    const data = readFileSync(join(folder, file));
-    assert.equal(digest(data), hash, file);
-    mkdirSync(join(active, file, '..'), { recursive: true });
-    writeFileSync(join(active, file), data, { flag: 'wx' });
-  }
-  return origin;
 }
