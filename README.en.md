@@ -1,4 +1,4 @@
-# Antigravity ACP · Local candidate (v0.9.3-rc.4)
+# Antigravity ACP · Local candidate (v0.9.3-rc.5)
 
 **Private release candidate, not published.** RC.4 corrects historical archive checks and test line endings. Runtime files match RC.3. Use an isolated test environment and back up the old package and data separately. Marketplace installation does not install this build.
 

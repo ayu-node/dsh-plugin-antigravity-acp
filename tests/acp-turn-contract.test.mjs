@@ -1146,6 +1146,8 @@ for (const [pre, exact] of [[true, false], [false, false], [true, true], [false,
     assert.equal(records[0].systemPromptAppend, exact ? created[0] : undefined);
     if (exact) assert.ok(created[0].includes('**/sub/*.txt'));
     assert.equal(delta.split('**/sub/*.txt').length, exact ? 1 : 2);
+    assert.equal(delta.split('**/sub/**/*.txt').length, exact ? 1 : 2);
+    if (exact) assert.ok(records[0].systemPromptAppend.includes('**/sub/**/*.txt'));
     assert.ok(delta.includes('第三天增加5份'));
     assert.doesNotMatch(delta, /File glob including|星河计划：41份/);
     const args = { path: 'D:/lab/', pattern: '**/single/card-*.txt' };
@@ -1345,6 +1347,44 @@ for (const [name, content, expected, opts] of [
     }
   });
 }
+
+// RC.4 desktop: single/**/card-*.txt missed both files; **/single/**/card-*.txt found both.
+// Assert the prompt that crosses ACP, not a simulated model's choice of pattern.
+const recursiveGlob = '只允许在 D:/lab 调用一次只读 glob。查找根目录下 single 目录及它的全部子目录中以 card- 开头的 .txt 文件。不要读内容，不调用其它工具。仅输出相对该根目录的匹配路径。';
+for (const [name, content, expected, opts] of [
+  ['original', recursiveGlob, true],
+  ['nested', [{type:'text',text:'用 glob 搜索 single 下各级子目录的 card-*.txt'}], true],
+  ['English', 'Use glob to find card-*.txt recursively under single', true],
+  ['direct', direct, false],
+  ['nonrecursive', '只找 single 下的 *.txt，不递归', false],
+  ['title', recursiveGlob, false, {purpose:'session-title'}],
+  ['custom', recursiveGlob, false, {tools:[{name:'glob',parameters:{}}]}],
+  ['disabled', recursiveGlob, false, {tools:[]}],
+  ['no tools', '不要调用任何工具，解释 glob 递归搜索 *.txt', false],
+  ['neutral', '请解释递归函数。', false],
+]) {
+  test('RC.5: targeted recursive glob: ' + name, async t => {
+    const f = fixture(t);
+    await f.run([user(content)], {tools:[nativeGlob], ...opts});
+    const prompt = f.prompts[0].prompt[0].text;
+    assert.equal(prompt.split('**/sub/**/*.txt').length, expected ? 2 : 1);
+    if (expected) {
+      assert.ok(Buffer.byteLength(prompt.split('[user]')[0]) <= 112);
+      assert.ok(!prompt.includes('**/sub/*.txt'));
+    }
+  });
+}
+
+test('RC.5: recursive guidance after arithmetic, once per request and absent on follow-up', async t => {
+  const f = fixture(t);
+  const opts = {tools:[nativeGlob]};
+  await f.run(first, opts);
+  const h = [...first, answer('ok'), user(recursiveGlob)];
+  await f.run(h, opts);
+  await f.run([...h, answer('ok'), user('只计算 184+7，不调用工具。')], opts);
+  assert.deepEqual(f.prompts.map(p=>p.prompt[0].text.split('**/sub/**/*.txt').length), [1,2,1]);
+  assert.equal(f.created.length, 1);
+});
 
 async function pairFixture(t) {
   const f = fixture(t);

@@ -1,5 +1,10 @@
 # 变更记录 / Changes
 
+## 0.9.3-rc.5 · 2026-12-18 · 本地发布候选 / Private release candidate
+
+- 仅为已识别的 DSH glob 补充递归子目录写法与目录前缀核对，保留直下文件提示。未改写工具参数，未增加调用或重试。
+- Clarify recursive and direct subdirectory patterns for the known DSH glob schema. No argument rewriting, new calls or retries.
+
 ## 0.9.3-rc.4 · 2026-12-18 · 本地发布候选 / Private release candidate
 
 - 补齐经核对的旧版归档描述，继续逐项校验运行文件。修正三个测试文件的混合换行，补充永久回归。运行层与 RC.3 相同。

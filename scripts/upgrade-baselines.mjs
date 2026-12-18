@@ -44,6 +44,10 @@ const manifests = new Map([
   ['7dd8ed51d3a56d7a3a4a014cdf4ef8bfabb835b65cdd68d1fd14874fb6ad2d19', '0.9.3-rc.1'],
   ['6f477c9133c8556a1700e22b4e9ce637c9d88de4bc697a90e84b8d66fa03b169', '0.9.3-rc.2'],
   ['d882661aea9e41db62405575541a2d6bd13dfea053e8a5bcec1214bacd67df3a', '0.9.3-rc.2'],
+  // RC.4 source (LF/CRLF) and reviewed packed descriptor.
+  ['4c2fa43bad2571884b07c8481459688a9f32f50adb9d38578bafd7c3db85fb59', '0.9.3-rc.4'],
+  ['3e6a5ae4821415e7ac0932cf627fa0ca4310a32319b294c230fdb9babedcc7fc', '0.9.3-rc.4'],
+  ['b9d4d86738444a8f26b0e57cb3a9a0e42b9c07bc939cf7e6d1e80a1aa1676416', '0.9.3-rc.4'],
   // RC.3 source (LF/CRLF), followed by distinct packed descriptors.
   ['3cb171af98064c945afea39286daf6102ee6af1b8528fd580d58f8142d79d4cc', '0.9.3-rc.3'],
   ['52e1eba7bbd777b59ed48d8ed8cfea8b53e16a33921891d9ce440e5d31aa3f07', '0.9.3-rc.3'],
@@ -74,12 +78,13 @@ export function stagePrevious(active, folder) {
   writeFileSync(join(active, 'package.json'), info, { flag: 'wx' });
   // Pin the historical runtime separately from this release.
   const frozen = { ...runtime };
+  frozen['lib/services/llm/context-optimizer.js'] = 'd7108cca6c7d091ad29c7cc15a74f7a4a5d28400a723350d53db96c61f17c844';
   frozen['lib/client.js'] = '1a50c15b163697f34c0958e8959fecdf9b28d1f790565a70000955d926d62185';
   frozen['lib/services/llm/usage-journal.js'] = '5a13384b467cd3512578e77a16d0b7fa0998b33764c436990db05ce086dd8a8a';
   frozen['lib/transport/acp-rpc.js'] = '3297bb0b73c36ff1c92c43b89a45f3abe06433854eb9c04069bbe00853e10fad';
   frozen['lib/tool-bridge.js'] = 'd87ea670d9992dfd6330517ba59faa9bfa3aab042209296861199471f6e58211';
   frozen['lib/llm-adapter.js'] = 'd3f5cab50faaaea04f786e07cdc635e6823230dfa4c41def090ce3a042f59122';
-  if (origin === '0.9.3-rc.2' || origin === '0.9.3-rc.3') {
+  if (origin === '0.9.3-rc.2' || origin === '0.9.3-rc.3' || origin === '0.9.3-rc.4') {
     frozen['lib/client.js'] = '94021ede0a2fb97b5970569ffa8cc5e362eba05c856df2c09874d23d64a3275d';
     frozen['lib/transport/acp-rpc.js'] = 'e051556685a5f56e848b04877ef16f230ac29a9e0673fa66713226286d13ab41';
     frozen['lib/tool-bridge.js'] = '8f927991963e4254704ee674c73559de6286a73875d2fedfd5a1558ebf4a4094';

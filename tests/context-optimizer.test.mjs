@@ -160,13 +160,17 @@ test('glob 参数：根目录和同名子目录须核对父路径，不能把递
   assert.doesNotMatch(snap.toolsText, /(?:^|\s)sub\/\*\.txt/);
   assert.equal(snap.toolsText.match(/\*\*\/sub\/\*\.txt/g)?.length, 1);
   assert.ok(Buffer.byteLength(snap.toolsText) < 380);
+  assert.equal(snap.toolsText.split('**/sub/**/*.txt').length, 2);
+  assert.match(snap.toolsText, /recursive/i);
 });
 
 test('glob 参数：只刷新采用新版说明的前缀，其他工具及同名自定义定义不受影响', () => {
   const fingerprint = tools => ({ systemPrompt: 'sys', tools, contextRevision: 'dsh-brief-v2' });
   const tools = [grep, globFixture];
   const current = prepareToolSnapshot('sys', tools);
-  assert.notEqual(current.systemToolsHash, stableHash({ ...fingerprint(tools), globRevision: 1 }));
+  for (const globRevision of [1, 2]) {
+    assert.notEqual(current.systemToolsHash, stableHash({ ...fingerprint(tools), globRevision }));
+  }
   assert.deepEqual(prepareToolSnapshot('sys', structuredClone(tools)), current);
   for (const group of [[grep], [{ ...globFixture, description: 'custom glob' }]]) {
     const snap = prepareToolSnapshot('sys', group);
@@ -184,6 +188,8 @@ for (const [label, path, pattern] of [
   ['目录直接指定', 'D:/lab/single', 'card-*.txt'],
   ['子目录第一层', 'D:/lab', '**/single/card-*.txt'],
   ['同名目录', 'D:/lab', '**/single/tag-*.txt'],
+  ['RC.4 递归空结果模式不改写', 'D:/lab', 'single/**/card-*.txt'],
+  ['RC.5 递归对照模式', 'D:/lab', '**/single/**/card-*.txt'],
 ]) {
   test('glob 参数：流式解析原样保留且只调用一次：' + label, () => {
     const snap = prepareToolSnapshot('', [globFixture]);
@@ -207,6 +213,8 @@ test('恢复提示：仅已核对的 glob 有短示例，工具变化和无 glob
   const custom = { ...globFixture, description: 'custom glob' };
   const normal = hint([globFixture]);
   assert.ok(normal.includes('**/sub/*.txt'));
+  assert.equal(normal.split('**/sub/**/*.txt').length, 2);
+  assert.match(normal, /递归/);
   assert.match(normal, /父路径|父目录|exact parent/);
   assert.ok(Buffer.byteLength(normal) - Buffer.byteLength(hint([custom])) <= 112);
   assert.ok(!hint([grep]).includes('**/sub/'));
