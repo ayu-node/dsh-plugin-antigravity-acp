@@ -6,43 +6,47 @@ async function callApi(path, method = "GET", bodyObj, options = {}) {
         ? 45000
         : 35000;
   const timeoutMs = Number.isFinite(options?.timeoutMs) ? options.timeoutMs : defaultTimeout;
-  const controller =
-    typeof AbortController === "function" && timeoutMs > 0 ? new AbortController() : null;
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
   let timedOut = false;
   let timer;
-  if (controller) {
+  const onCallerAbort = () => controller?.abort(options.signal?.reason);
+  if (options?.signal?.aborted) onCallerAbort();
+  else options?.signal?.addEventListener?.("abort", onCallerAbort, { once: true });
+  if (controller && timeoutMs > 0) {
     timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, timeoutMs);
   }
-  let response;
   try {
-    response = await fetch(path, {
+    const response = await fetch(path, {
       method,
       credentials: "same-origin",
       headers: method === "POST" ? { "content-type": "application/json" } : undefined,
       body: method === "POST" ? JSON.stringify(bodyObj || {}) : undefined,
-      ...(controller ? { signal: controller.signal } : {}),
+      ...(controller ? { signal: controller.signal } : options?.signal ? { signal: options.signal } : {}),
     });
-  } catch (err) {
-    if (timedOut) {
-      throw new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)，请稍后重试`);
+    let data;
+    try {
+      data = await response.json();
+    } catch (err) {
+      if (timedOut || options?.signal?.aborted) throw err;
+      throw new Error(`接口返回无效响应 (HTTP ${response.status})`);
     }
+    if (response.ok && options?.allowBusinessError === true && data && typeof data === "object") {
+      return data;
+    }
+    if (!response.ok || data?.ok === false) {
+      throw new Error(data?.error || `请求失败 (HTTP ${response.status})`);
+    }
+    return data;
+  } catch (err) {
+    if (timedOut) throw new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)，请稍后重试`);
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
+    options?.signal?.removeEventListener?.("abort", onCallerAbort);
   }
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(`接口返回无效响应 (HTTP ${response.status})`);
-  }
-  if (!response.ok || data?.ok === false) {
-    throw new Error(data?.error || `请求失败 (HTTP ${response.status})`);
-  }
-  return data;
 }
 
 // 对齐 DSH 官方 Design Tokens（--dsw-alias-* / --dsw-specific-*），自动适配深/浅色与任意第三方皮肤插件
@@ -71,8 +75,11 @@ const styles = {
     fontSize: 13,
     lineHeight: 1.5,
     maxWidth: 760,
+    minWidth: 0,
+    overflowWrap: "anywhere",
   },
   tabBar: {
+    flexWrap: "wrap",
     display: "flex",
     alignItems: "center",
     gap: 8,

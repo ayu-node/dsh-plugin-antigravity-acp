@@ -384,7 +384,7 @@ test('架构回归 6：AccountCoordinator 统一手动切号、新增、删号�
   }
 });
 
-test('架构回归 7：前端打包器将各模块封装在独立作用域且 package.json files 包含 src 与 scripts', () => {
+test('架构回归 7：前端打包器隔离模块，发布包仅包含运行文件与截图清单', () => {
   const bundle = buildClientBundle();
   for (const modName of CLIENT_MODULES) {
     assert.ok(
@@ -393,6 +393,7 @@ test('架构回归 7：前端打包器将各模块封装在独立作用域且 pa
     );
   }
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.ok(pkg.files.includes('src'));
-  assert.ok(pkg.files.includes('scripts'));
+  assert.ok(pkg.files.includes('screenshots.json'));
+  assert.ok(!pkg.files.includes('src'));
+  assert.ok(!pkg.files.includes('scripts'));
 });

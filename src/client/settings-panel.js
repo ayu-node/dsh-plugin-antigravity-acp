@@ -19,7 +19,54 @@ const {
   renderQuotaProgress,
 } = quotaStore;
 
-function AntigravitySettingsPanel() {
+// 两个页签只解释同一份快照，不因展开引导再次访问 CLI。
+function expired(snapshot) {
+  return snapshot?.catalogIssue === "expired" || /invalid_grant|登录已失效|授权已过期|登录已过期|token.{0,24}expired/iu.test(snapshot?.auth?.error || "");
+}
+
+function setupStatus(snapshot, failed, count) {
+  if (failed) return "连接失败，请检查 DSH 与插件连接后重试「刷新状态」或「刷新模型列表」。";
+  if (!snapshot) return "正在检查 DSH 与插件连接…";
+  const { cli, auth, runtime, catalogIssue } = snapshot;
+  if (cli?.available === false) return "未检测到官方 CLI，请在「账号」页安装或检查路径后刷新状态。";
+  if (cli?.available !== true || cli.versionStatus === "unknown" || typeof cli.compatible !== "boolean")
+    return "无法确认 CLI 版本，请在「账号」页刷新状态。";
+  if (!cli.compatible) return "CLI 版本不兼容，请在「账号」页更新官方 CLI 后刷新状态。";
+  if (auth?.inProgress) return "等待浏览器授权，请回到「账号」页完成登录。";
+  const detail = String(auth?.error || "");
+  if (expired(snapshot))
+    return "登录已失效，请在「账号」页重新登录 Google 账号。";
+  if (catalogIssue === "quota" || /quota[ _-]?(?:exhausted|exceeded|reached)|额度不足|额度已达上限/iu.test(detail))
+    return "额度不足，请在「账号」页刷新额度，等待对应周期重置。";
+  if (catalogIssue === "limited" || /\b429\b|rate[ _-]?limit|resource[ _-]?exhausted/iu.test(detail))
+    return "请求受限，请稍后重试并检查额度。";
+  if (catalogIssue === "connection" || /ETIMEDOUT|ECONN|network|连接失败|超时/iu.test(detail))
+    return "模型连接失败，请检查网络后重试「刷新模型列表」。";
+  if (auth?.verificationPending) return "正在验证登录状态，请稍候，无需重复登录。";
+  if (auth?.authenticated === false || snapshot.authRevoked)
+    return "尚未登录，请在「账号」页点击「登录 Google 账号」。";
+  if (auth?.authenticated !== true) return "登录状态未确认，请刷新状态。";
+  if (detail) return "模型状态未确认，请查看错误提示后刷新模型列表。";
+  if (parseInt(runtime?.nodeVersion, 10) < 24) return "需要 Node.js 24 或更高版本，请检查 DSH 运行环境。";
+  if (!count) return "已登录，暂未加载到可用模型。请刷新模型列表。";
+  if (!/^\d+\./u.test(runtime?.nodeVersion || "")) return "Node.js 版本未回报，请在「连接与高级」核对运行环境。";
+  return "";
+}
+
+// 只读宿主为当前入口明确提供的选择，不把目录第一项或上次调用当作当前选择。
+function selectionLabel(selection, models) {
+  const selected = selection?.next ?? selection?.pending ?? selection?.current ?? selection?.selected ?? selection;
+  if ((selected?.provider ?? selection?.provider) !== "antigravity-acp" || !selected?.model)
+    return "当前模型与思考等级请以聊天框选择器为准。";
+  const model = models.find(m => m.id === selected.model);
+  if (!model) return "所选模型不在当前列表中，请刷新列表或在聊天框重新选择。";
+  const level = selected.reasoningEffort ?? selected.reasoning?.effort ?? selected.effort;
+  const effort = model.efforts?.find(e => e.id === level)?.name || (typeof level === "string" && level) || "未回报";
+  return "当前模型：" + (model.name || model.id) + " · 思考等级：" + effort;
+}
+
+function AntigravitySettingsPanel({ useProjection } = {}) {
+  const selection = typeof useProjection === "function" ? useProjection("modelSelection") : undefined;
   const [tab, setTab] = React.useState("account");
   const [snapshot, setSnapshot] = React.useState(null);
   const [busy, setBusy] = React.useState("");
@@ -27,22 +74,55 @@ function AntigravitySettingsPanel() {
   const [error, setError] = React.useState("");
   const [authCode, setAuthCode] = React.useState("");
   const [newAccountLabel, setNewAccountLabel] = React.useState("");
-  const [quotaData, setQuotaData] = React.useState(() => quotaStore.sharedQuotaCache);
+  const [quotaSnapshot, setQuotaData] = React.useState(() => quotaStore.sharedQuotaCache);
   const [quotaLoading, setQuotaLoading] = React.useState(false);
   const [quotaSyncing, setQuotaSyncing] = React.useState(false);
   const [quotaError, setQuotaError] = React.useState("");
   const [refreshAllProgress, setRefreshAllProgress] = React.useState(null);
+  const [statusFailed, setStatusFailed] = React.useState(false);
   const panelMountedRef = React.useRef(true);
+  const panelAbortRef = React.useRef(null);
   const panelSwrTimerRef = React.useRef(null);
   const refreshAllPollRef = React.useRef(null);
+  const quotaRequestRef = React.useRef(0);
+  const usageRevisionRef = React.useRef(0);
+
+  // 状态请求可能跨过一次清零。保留其他字段的更新，但不能用旧统计覆盖新统计。
+  const applySnapshot = (data, revision) => {
+    setStatusFailed(false);
+    const stale = revision !== usageRevisionRef.current;
+    setSnapshot((prev) => stale && prev?.activeAccountId === data?.activeAccountId && prev?.usage
+      ? { ...data, usage: prev.usage, recentUsage: [] } : data);
+  };
 
   React.useEffect(() => {
     panelMountedRef.current = true;
-    const onSharedQuota = (quota) => setQuotaData(quota);
+    panelAbortRef.current = typeof AbortController === "function" ? new AbortController() : null;
+    const onSharedQuota = (quota, accountChange) => {
+      setQuotaData(quota);
+      if (accountChange) {
+        // 只撤回属于旧账号的切换提示，保留本次切号成功及无关的操作通知。
+        setNotice((prev) => prev?.switchTarget && prev.switchTarget !== accountChange.accountId ? "" : prev);
+        quotaRequestRef.current++;
+        setQuotaLoading(false);
+        setQuotaError("");
+        setQuotaSyncing(false);
+        // 后台自动切号可能只通过 /usage 或 /quota 被发现，需要补取设置页状态。
+        if (accountChange.snapshot) { setStatusFailed(false); setError(""); setSnapshot(accountChange.snapshot); }
+        else void loadStatus(true);
+      }
+    };
+    const onUsageReset = (id, usage) => {
+      usageRevisionRef.current++;
+      setSnapshot((prev) => prev?.activeAccountId === id ? { ...prev, usage, recentUsage: [] } : prev);
+    };
+    quotaStore.usageResetListeners.add(onUsageReset);
     sharedQuotaListeners.add(onSharedQuota);
     return () => {
       panelMountedRef.current = false;
+      panelAbortRef.current?.abort();
       sharedQuotaListeners.delete(onSharedQuota);
+      quotaStore.usageResetListeners.delete(onUsageReset);
       if (panelSwrTimerRef.current) {
         clearTimeout(panelSwrTimerRef.current);
         panelSwrTimerRef.current = null;
@@ -55,12 +135,13 @@ function AntigravitySettingsPanel() {
   }, []);
 
   const loadQuota = React.useCallback(async (force = false) => {
+    const request = ++quotaRequestRef.current;
     if (panelMountedRef.current) {
       setQuotaLoading(true);
       setQuotaError("");
     }
     try {
-      const res = await loadSharedQuota(force);
+      const res = await loadSharedQuota(force, false, panelAbortRef.current?.signal);
       if (!panelMountedRef.current || res.discarded) return;
       if (res.authRequired) {
         setQuotaData(null);
@@ -75,7 +156,7 @@ function AntigravitySettingsPanel() {
         panelSwrTimerRef.current = setTimeout(() => {
           panelSwrTimerRef.current = null;
           if (!panelMountedRef.current) return;
-          void loadSharedQuota(false, true)
+          void loadSharedQuota(false, true, panelAbortRef.current?.signal)
             .then((fresh) => {
               if (!panelMountedRef.current || fresh.discarded) return;
               if (fresh.authRequired) {
@@ -92,37 +173,41 @@ function AntigravitySettingsPanel() {
         }, 0);
       }
     } catch (err) {
-      if (panelMountedRef.current) {
+      if (panelMountedRef.current && request === quotaRequestRef.current && err?.name !== "AbortError") {
         setQuotaError(err?.message || String(err));
         setQuotaSyncing(false);
       }
     } finally {
-      if (panelMountedRef.current) setQuotaLoading(false);
+      if (panelMountedRef.current && request === quotaRequestRef.current) setQuotaLoading(false);
     }
   }, []);
 
-  const loadStatus = React.useCallback(async (silent = false) => {
+  const loadStatus = React.useCallback(async (silent = false, { preserveError = false, refreshCli = false } = {}) => {
+    const revision = usageRevisionRef.current;
     const serialAtStart = quotaStore.sharedQuotaAccountSerial;
     const accountAtStart = quotaStore.sharedQuotaAccountId;
     if (!silent) setBusy("status");
     try {
-      const data = await callApi("/api/antigravity-acp/status", "GET");
+      const data = await callApi(refreshCli ? "/api/antigravity-acp/refresh" : "/api/antigravity-acp/status",
+        refreshCli ? "POST" : "GET", refreshCli ? { cliOnly: true } : undefined,
+        { signal: panelAbortRef.current?.signal });
       if (!panelMountedRef.current || !isCurrentQuotaResponse(serialAtStart, accountAtStart, data?.activeAccountId)) return;
-      setSnapshot(data);
+      applySnapshot(data, revision);
       if (data?.authRevoked && quotaStore.sharedQuotaCache) clearSharedQuotaCache();
-      const switched = updateSharedQuotaCache(data?.quota, data?.activeAccountId);
+      const switched = updateSharedQuotaCache(data?.quota, data?.activeAccountId, data);
       if (data?.quota?.rows?.length) {
         setQuotaData((prev) => (switched || isNewerQuota(data.quota, prev) ? data.quota : prev || data.quota));
       } else if (switched || data?.authRevoked || (!data?.auth?.authenticated && !data?.auth?.verificationPending)) {
         setQuotaData(null);
       }
-      setError(data?.persistence?.error
+      if (!preserveError) setError(data?.persistence?.error
         ? data.persistence.error || "账号状态未能保存到磁盘"
         : data?.auth?.error || "");
       return data;
     } catch (err) {
       if (panelMountedRef.current && serialAtStart === quotaStore.sharedQuotaAccountSerial) {
-        setError(err?.message || String(err));
+        setStatusFailed(true);
+        if (!preserveError) setError(err?.message || String(err));
       }
       return null;
     } finally {
@@ -147,12 +232,15 @@ function AntigravitySettingsPanel() {
   }, [loadStatus, loadQuota]);
 
   React.useEffect(() => {
-    if (!snapshot?.auth?.verificationPending) return undefined;
+    if (!snapshot?.auth?.verificationPending && !snapshot?.auth?.inProgress) return undefined;
     const timer = setInterval(() => { void loadStatus(true); }, 5000);
     return () => clearInterval(timer);
-  }, [snapshot?.auth?.verificationPending, loadStatus]);
+  }, [snapshot?.auth?.verificationPending, snapshot?.auth?.inProgress, loadStatus]);
 
   const runAction = async (key, path, successHint, bodyObj) => {
+    const revision = usageRevisionRef.current;
+    const serial = quotaStore.sharedQuotaAccountSerial;
+    const owner = quotaStore.sharedQuotaAccountId;
     const isAccountOrAuthMutation =
       key === "login" ||
       key === "cancel" ||
@@ -171,11 +259,14 @@ function AntigravitySettingsPanel() {
       if (!panelMountedRef.current) return;
       // 若期间底部胶囊或其他组件发起了更新的账号/认证写操作，丢弃过期响应，避免覆盖新账号 UI 与共享缓存
       if (mutationToken !== null && !isCurrentSharedMutation(mutationToken)) return;
-      setSnapshot(data);
+      if (mutationToken === null && !isCurrentQuotaResponse(serial, owner, data?.activeAccountId)) return;
+      applySnapshot(data, revision);
       if (key === "submit") setAuthCode("");
       if (key === "addAccount") setNewAccountLabel("");
       if (data?.cleanupPending) setNotice("账号已移除，残留目录将在后台重试清理。");
-      else if (successHint) setNotice(successHint);
+      else if ((key === "refresh" || key === "submit") && setupStatus(data, false, data?.models?.length)) setNotice("");
+      else if (successHint) setNotice(key.startsWith("switch:")
+        ? { switchTarget: data.activeAccountId, message: successHint } : successHint);
       if (data?.persistence?.error) setError(data.persistence.error);
       else if (data?.auth?.error) setError(data.auth.error);
       if (isAccountOrAuthMutation) {
@@ -185,7 +276,7 @@ function AntigravitySettingsPanel() {
         }
         setQuotaSyncing(false);
         setQuotaError("");
-        syncQuotaAccount(data?.activeAccountId);
+        syncQuotaAccount(data?.activeAccountId, data);
         clearSharedQuotaCache();
         if (data?.quota?.rows?.length && key !== "logout") {
           updateSharedQuotaCache(data.quota, data?.activeAccountId);
@@ -204,7 +295,8 @@ function AntigravitySettingsPanel() {
         setQuotaSyncing(false);
       }
     } catch (err) {
-      if (panelMountedRef.current && (mutationToken === null || isCurrentSharedMutation(mutationToken))) {
+      if (panelMountedRef.current && (mutationToken === null ? serial === quotaStore.sharedQuotaAccountSerial : isCurrentSharedMutation(mutationToken))) {
+        if (key === "refresh") setStatusFailed(true);
         setError(err?.message || String(err));
       }
     } finally {
@@ -214,15 +306,43 @@ function AntigravitySettingsPanel() {
 
   const cli = snapshot?.cli || { available: false, compatible: false };
   const auth = snapshot?.auth || { authenticated: false, inProgress: false };
-  const runtime = snapshot?.runtime || { streamClientAlive: false, warmSessions: 0, cacheHits: 0, cacheMisses: 0 };
+  const runtime = snapshot?.runtime || {};
   const agyFast = snapshot?.agyFast || { available: false, enabled: false, running: false, source: "", version: "", callCount: 0 };
-  const models = Array.isArray(snapshot?.models) ? snapshot.models : [];
+  const models = Array.isArray(snapshot?.models) ? snapshot.models.filter(m => m?.id && m.id !== "default") : [];
   const accounts = Array.isArray(snapshot?.accounts)
     ? snapshot.accounts
     : [{ id: "default", label: "主账号" }];
   const activeAccountId = snapshot?.activeAccountId || "default";
+  const quotaData = quotaStore.sharedQuotaAccountId && quotaStore.sharedQuotaAccountId !== activeAccountId
+    ? null : quotaSnapshot;
   const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0];
   const otherAccounts = accounts.filter((a) => a.id !== activeAccountId);
+
+  const loginLabel = !snapshot || statusFailed ? "待确认" : expired(snapshot) ? "登录已失效" : auth.inProgress ? "等待浏览器授权…"
+    : auth.verificationPending ? "登录状态待验证…" : auth.authenticated && !snapshot.authRevoked ? "已登录"
+    : auth.authenticated === false || snapshot.authRevoked ? "未登录" : "待确认";
+  const usageValue = value => Number.isFinite(value) ? formatCompactTokens(value) : "未回报";
+  const issue = setupStatus(snapshot, statusFailed, models.length);
+  const ready = !issue;
+  const nodeVersion = runtime.nodeVersion;
+  const modelHint = ready ? selectionLabel(selection, models) : "";
+  const refreshModels = (label) => h("button", {
+    type: "button", disabled: Boolean(busy) || !cli.compatible,
+    style: ready ? styles.btnSecondary : styles.btnPrimary,
+    onClick: () => runAction("refresh", "/api/antigravity-acp/refresh", "模型列表已更新。"),
+  }, busy === "refresh" ? "刷新中…" : label);
+  const setup = h("div", { style: { ...styles.kvRow, minWidth: 0 }, "data-testid": "setup-status", role: "status", "aria-atomic": true },
+    h("strong", null, issue || "已就绪 · 已加载 " + models.length + " 个官方模型"),
+    modelHint && h("span", { style: styles.muted }, modelHint));
+  const checks = h("details", { style: styles.card },
+    h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "首次使用检查"),
+    h("ul", { style: { marginBottom: 0, paddingLeft: 20 } },
+      h("li", null, "DSH 设置接口：" + (statusFailed ? "连接失败" : snapshot ? "接口已连接" : "检测中") + ""),
+      h("li", null, "Node.js：" + (nodeVersion ? nodeVersion + (parseInt(nodeVersion, 10) >= 24 ? " · 已就绪" : " · 需处理") : "版本未回报，需 24 或以上")),
+      h("li", null, "官方 CLI：" + (statusFailed ? "待确认" : cli.available && cli.compatible ? "已就绪" : snapshot ? "需处理" : "待确认")),
+      h("li", null, "登录：" + loginLabel),
+      h("li", null, "模型目录：" + (ready ? "已就绪，在聊天框左下角选择模型并发出首问。" : "待确认，见上方提示。")),
+      h("li", null, "agy-fast（可选）：" + (agyFast.running ? "运行中" : agyFast.available && agyFast.enabled ? "已启用，等待调用" : "未启用，不影响聊天"))));
 
   const renderAccountTab = () =>
     h(
@@ -234,10 +354,11 @@ function AntigravitySettingsPanel() {
         h("input", {
           type: "text",
           value: newAccountLabel,
+          "aria-label": "新账号备注名（可选）",
           placeholder: "新账号备注名（可选）",
           onChange: (e) => setNewAccountLabel(e.target.value),
           style: {
-            flex: "1 1 200px",
+            minWidth: 0, flex: "1 1 200px",
             padding: "7px 10px",
             borderRadius: 8,
             border: `1px solid ${theme.borderPrimary}`,
@@ -288,7 +409,7 @@ function AntigravitySettingsPanel() {
             type: "button",
             disabled: Boolean(busy),
             style: styles.btnSecondary,
-            onClick: () => loadStatus(false),
+            onClick: () => loadStatus(false, { refreshCli: true }),
           },
           busy === "status" ? "检测中…" : "刷新状态",
         ),
@@ -304,7 +425,7 @@ function AntigravitySettingsPanel() {
               type: "button",
               disabled: Boolean(busy) || !cli.compatible,
               style: {
-                ...styles.btnPrimary,
+                ...(auth.authenticated ? styles.btnSecondary : styles.btnPrimary),
                 opacity: busy || !cli.compatible ? 0.55 : 1,
               },
               onClick: () =>
@@ -358,18 +479,12 @@ function AntigravitySettingsPanel() {
             { style: styles.titleGroup },
             h("strong", { style: { fontSize: 14 } }, `${activeAccount?.label || "主账号"}（Google 官方登录）`),
             h("span", { style: styles.badge("green") }, "当前使用"),
-            auth.inProgress
-              ? h("span", { style: styles.badge("blue") }, "等待浏览器授权…")
-              : auth.verificationPending
-                ? h("span", { style: styles.badge("blue") }, "登录状态待验证…")
-              : auth.authenticated
-                ? h("span", { style: styles.badge("green") }, "已登录")
-                : h("span", { style: styles.badge("gray") }, "未登录"),
+            h("span", { style: styles.badge(loginLabel === "已登录" ? "green" : "gray") }, loginLabel),
             auth.authenticated &&
               auth.tierName &&
               h("span", { style: styles.badge("purple") }, auth.tierName),
           ),
-          cli.available
+          !snapshot || statusFailed ? null : cli.available
             ? h(
                 "span",
                 { style: styles.badge(cli.compatible ? "gray" : "red") },
@@ -377,6 +492,14 @@ function AntigravitySettingsPanel() {
               )
             : h("span", { style: styles.badge("red") }, "未检测到官方 CLI（agy）"),
         ),
+
+        !cli.compatible &&
+          cli.manualBinPath &&
+          h(
+            "div",
+            { style: { color: theme.textSecondary, fontSize: 12, marginTop: 8, overflowWrap: "anywhere" } },
+            `若网络受限或在线安装失败，也可安装官方桌面端，或将官方 CLI 放入 ${cli.manualBinPath}，然后点击「刷新状态」。`,
+          ),
 
         auth.inProgress &&
           auth.authorizationUrl &&
@@ -426,10 +549,11 @@ function AntigravitySettingsPanel() {
             ),
             h(
               "div",
-              { style: { display: "flex", gap: 8, marginTop: 4 } },
+              { style: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 } },
               h("input", {
                 type: "text",
                 value: authCode,
+                "aria-label": "Google 授权码或完整回调链接",
                 placeholder: "在此粘贴 Google 授权码或完整回调链接…",
                 onChange: (e) => setAuthCode(e.target.value),
                 onKeyDown: (e) => {
@@ -443,7 +567,7 @@ function AntigravitySettingsPanel() {
                   }
                 },
                 style: {
-                  flex: 1,
+                  minWidth: 0, flex: 1,
                   padding: "6px 10px",
                   borderRadius: 6,
                   border: `1px solid ${theme.borderPrimary}`,
@@ -485,31 +609,13 @@ function AntigravitySettingsPanel() {
           h(
             "div",
             { style: { display: "flex", flexDirection: "column", gap: 4 } },
-            h("span", { style: { fontWeight: 500 } }, "模型与可用状态"),
-            h(
-              "span",
-              { style: styles.muted },
-              auth.authenticated
-                ? `已就绪：共加载 ${models.length} 个官方主模型，直接在聊天框左下角模型选择器中点选即可使用（支持 Thinking Level 与 DSH 编排）。`
-                : "未登录，点击上方「登录 Google 账号」完成授权后将自动拉取可用模型。",
-            ),
+            h("span", { style: { fontWeight: 500 } }, "模型与用量"),
             snapshot?.usage &&
               h(
                 "span",
                 { style: styles.muted },
-                `当前账号用量：今日 ${formatCompactTokens(snapshot.usage.today?.totalTokens || 0)} tok（${snapshot.usage.today?.requests || 0} 次） · 累计 ${formatCompactTokens(snapshot.usage.total?.totalTokens || 0)} tok`,
+                `当前账号用量：今日 ${usageValue(snapshot.usage.today?.totalTokens)} tok（${snapshot.usage.today?.requests ?? "未回报"} 次） · 累计 ${usageValue(snapshot.usage.total?.totalTokens)} tok`,
               ),
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              disabled: Boolean(busy) || !cli.compatible,
-              style: styles.btnSecondary,
-              onClick: () =>
-                runAction("refresh", "/api/antigravity-acp/refresh", "已刷新官方模型列表。"),
-            },
-            busy === "refresh" ? "刷新中…" : "刷新模型",
           ),
         ),
 
@@ -551,7 +657,7 @@ function AntigravitySettingsPanel() {
                 {
                   style: {
                     display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
                     gap: 12,
                   },
                 },
@@ -597,7 +703,7 @@ function AntigravitySettingsPanel() {
                             row.disabled ? "已停用" : `${row.remaining}%`,
                           ),
                         ),
-                        renderQuotaProgress(row.remaining, 6),
+                        renderQuotaProgress(row, label, "设置页", 6),
                         h("span", { style: { fontSize: 11, color: theme.textTertiary } }, formatQuotaReset(row)),
                       ),
                     ),
@@ -641,7 +747,7 @@ function AntigravitySettingsPanel() {
                     const res = await callApi("/api/antigravity-acp/quota/refresh-all", "POST", {
                       force: true,
                       async: true,
-                    });
+                    }, { allowBusinessError: true });
                     if (res?.accepted && res?.progress) {
                       setRefreshAllProgress(res.progress);
                       setNotice(`已在后台并发刷新全部 ${res.progress.total} 个账号额度，完成后逐个实时更新…`);
@@ -656,6 +762,7 @@ function AntigravitySettingsPanel() {
                         }
                         if (!panelMountedRef.current) return;
                         setRefreshAllProgress(null);
+                        await loadStatus(true, { preserveError: Boolean(errText) });
                         setBusy("");
                         if (errText) {
                           setError(errText);
@@ -666,7 +773,6 @@ function AntigravitySettingsPanel() {
                               : `已并发刷新全部 ${prog.refreshedCount} 个已登录账号额度${prog.skippedCount > 0 ? `（${prog.skippedCount} 个未登录跳过）` : ""}。`;
                           setNotice(msg);
                         }
-                        await loadStatus(true);
                       };
                       const pollOnce = async () => {
                         if (!panelMountedRef.current || polling) return;
@@ -766,7 +872,7 @@ function AntigravitySettingsPanel() {
                     h(
                       "span",
                       { style: styles.badge("gray") },
-                      `今日 ${formatCompactTokens(acc.usage?.today?.totalTokens || 0)} tok`,
+                      `今日 ${usageValue(acc.usage?.today?.totalTokens)} tok`,
                     ),
                   ),
                   h("span", { style: styles.muted }, acc.profileDir || acc.id),
@@ -874,29 +980,15 @@ function AntigravitySettingsPanel() {
         h(
           "span",
           { style: styles.muted },
-          `当前已加载 ${models.length} 个 Antigravity 主模型，可在 DSH 模型选择器中直接点选。`,
+          ready ? "可在聊天框左下角选择模型和思考等级。" : "请按上方提示完成检查。",
         ),
-        h(
-          "button",
-          {
-            type: "button",
-            disabled: Boolean(busy) || !cli.compatible,
-            style: styles.btnPrimary,
-            onClick: () =>
-              runAction("refresh", "/api/antigravity-acp/refresh", "模型列表已更新。"),
-          },
-          busy === "refresh" ? "刷新中…" : "刷新模型列表",
-        ),
+        refreshModels("刷新模型列表"),
       ),
       h(
         "div",
         { style: styles.card },
-        models.length === 0
-          ? h(
-              "div",
-              { style: styles.muted },
-              "暂无可用模型。请先在「账号」页点击「登录 Google 账号」完成授权，然后点击「刷新模型列表」。",
-            )
+        !ready
+          ? h("button", { type: "button", style: styles.btnSecondary, onClick: () => switchTab("account") }, "返回账号页")
           : h(
               "div",
               { style: styles.modelGrid },
@@ -945,14 +1037,14 @@ function AntigravitySettingsPanel() {
         h(
           "div",
           { style: styles.codeBox },
-          cli.available ? cli.executablePath : "未检测到官方 Antigravity CLI（agy，需 >= 1.5.1）",
+          cli.available ? cli.executablePath || "CLI 路径未回报" : "未检测到官方 Antigravity CLI（agy，需 >= 1.5.1）",
         ),
       ),
       h(
         "div",
         { style: styles.kvRow },
         h("strong", null, "独立隔离 Profile 目录"),
-        h("div", { style: styles.codeBox }, snapshot?.profileDir || "加载中…"),
+        h("div", { style: styles.codeBox }, snapshot?.profileDir || (snapshot ? "目录未回报" : "加载中…")),
         h(
           "span",
           { style: styles.muted },
@@ -975,9 +1067,12 @@ function AntigravitySettingsPanel() {
               !agyFast.available
                 ? "未检测到"
                 : agyFast.enabled
-                  ? `已启用 (${agyFast.source === "bundled" ? "内置" : agyFast.source || "就绪"} v${agyFast.version || "0.3.4"})`
+                  ? "已启用"
                   : "已停用",
             ),
+            agyFast.available && h("span", { style: styles.badge("gray") },
+              ({ bundled: "内置", local: "本机", config: "指定路径" }[agyFast.source] || "来源待确认") +
+              " · " + (agyFast.running && agyFast.version ? "v" + agyFast.version : "版本待确认")),
             agyFast.running && h("span", { style: styles.badge("blue") }, "MCP 运行中"),
             agyFast.callCount > 0 &&
               h("span", { style: styles.badge("gray") }, `已加速调用：${agyFast.callCount} 次`),
@@ -1006,27 +1101,31 @@ function AntigravitySettingsPanel() {
         h(
           "span",
           { style: styles.muted },
-          "提供 agy_fast_batch_search / agy_fast_apply_edits / agy_fast_quick_outline / agy_fast_read_slices / agy_fast_run_checks 5 个批量工具，合并多轮搜索、编辑与检查调用。",
+          "合并搜索、大纲、切片、编辑与检查。符号定位、签名大纲和失败即停需 v0.3.5 及以上。版本以引擎握手为准。",
         ),
       ),
       h("hr", { style: styles.divider }),
       h(
         "div",
         { style: styles.kvRow },
-        h("strong", null, "常驻进程与多轮会话缓存"),
+        h("strong", null, "本机会话与模型缓存"),
+        h("span", { style: styles.muted }, "Node.js " + (nodeVersion || "版本未回报") + " · 本机续用和预热不保证模型缓存命中。分段耗时、Token 和预热记录见用量明细。"),
+        snapshot?.recentUsage?.length ? __localRequire("quota-pill.js").recentUsageDetails(snapshot.recentUsage)
+          : h("span", { style: styles.muted }, "本次运行暂无用量回报。"),
         h(
           "div",
           { style: styles.titleGroup },
           h(
             "span",
             { style: styles.badge(runtime.streamClientAlive ? "green" : "gray") },
-            runtime.streamClientAlive ? "常驻 ACP 进程：运行中" : "常驻 ACP 进程：空闲",
+            runtime.streamClientAlive == null ? "常驻 ACP 进程：未回报" : runtime.streamClientAlive ? "常驻 ACP 进程：运行中" : "常驻 ACP 进程：空闲",
           ),
-          h("span", { style: styles.badge("gray") }, `热会话数：${runtime.warmSessions}`),
+          h("span", { style: styles.badge("gray") }, `热会话数：${runtime.warmSessions ?? "未回报"}`),
           h(
             "span",
             { style: styles.badge("blue") },
-            `多轮缓存命中：${runtime.cacheHits} / ${runtime.cacheHits + runtime.cacheMisses}`,
+            Number.isSafeInteger(runtime.cacheHits) && Number.isSafeInteger(runtime.cacheMisses)
+              ? "本机会话命中：" + runtime.cacheHits + " / " + (runtime.cacheHits + runtime.cacheMisses) : "本机会话命中：未回报",
           ),
         ),
       ),
@@ -1058,25 +1157,30 @@ function AntigravitySettingsPanel() {
     { style: styles.root, "data-testid": "antigravity-acp-settings" },
     h(
       "div",
-      { style: styles.tabBar },
+      { style: styles.tabBar, role: "group", "aria-label": "Antigravity 设置分页" },
       h(
         "button",
-        { type: "button", style: styles.tab(tab === "account"), onClick: () => switchTab("account") },
+        { type: "button", style: styles.tab(tab === "account"), "aria-pressed": tab === "account", onClick: () => switchTab("account") },
         "账号",
       ),
       h(
         "button",
-        { type: "button", style: styles.tab(tab === "models"), onClick: () => switchTab("models") },
+        { type: "button", style: styles.tab(tab === "models"), "aria-pressed": tab === "models", onClick: () => switchTab("models") },
         `模型${models.length > 0 ? ` (${models.length})` : ""}`,
       ),
       h(
         "button",
-        { type: "button", style: styles.tab(tab === "advanced"), onClick: () => switchTab("advanced") },
+        { type: "button", style: styles.tab(tab === "advanced"), "aria-pressed": tab === "advanced", onClick: () => switchTab("advanced") },
         "连接与高级",
       ),
     ),
     error && h("div", { style: styles.alertError, role: "alert" }, error),
-    notice && !error && h("div", { style: styles.alertInfo }, notice),
+    notice && !error && h("div", { role: "status", style: styles.alertInfo }, notice.message ?? notice),
+    tab !== "advanced" && h("div", { style: styles.cardHeader },
+      setup, tab === "account" && cli.compatible && auth.authenticated && !auth.inProgress &&
+        !auth.verificationPending && !expired(snapshot) && !snapshot.authRevoked &&
+        refreshModels(ready ? "刷新模型" : "刷新模型列表")),
+    tab === "account" && checks,
     tab === "account"
       ? renderAccountTab()
       : tab === "models"

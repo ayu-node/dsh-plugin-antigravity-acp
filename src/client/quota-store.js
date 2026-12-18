@@ -16,6 +16,13 @@ let sharedQuotaInflight = null;
 let sharedQuotaForceInflight = null;
 let sharedQuotaFollowInflight = null;
 const sharedQuotaListeners = new Set();
+// 清零只影响本地用量，不应废弃在途的云端额度查询或触发切号逻辑。
+const usageResetListeners = new Set();
+
+function publishUsageReset(accountId, usage) {
+  if (!accountId || accountId !== sharedQuotaAccountId || !usage) return;
+  for (const listener of usageResetListeners) listener(accountId, usage);
+}
 const rawStateListeners = new Set();
 
 /** 为跨组件写操作（设置页与底部胶囊切号/登出/删号等）分配全局递增序号，阻止旧响应覆盖新状态 */
@@ -36,9 +43,9 @@ function notifyRawState() {
   for (const listener of rawStateListeners) listener(sharedQuotaAccountId, sharedQuotaCache);
 }
 
-function notifySharedQuota() {
+function notifySharedQuota(accountChange) {
   notifyRawState();
-  for (const listener of sharedQuotaListeners) listener(sharedQuotaCache);
+  for (const listener of sharedQuotaListeners) listener(sharedQuotaCache, accountChange);
 }
 
 function isCurrentQuotaResponse(serialAtStart, accountAtStart, responseAccountId) {
@@ -61,7 +68,7 @@ function isNewerQuota(next, prev) {
 }
 
 /** 切换账号时无条件重置前端共享缓存，避免跨账号串号或旧时间戳阻断更新 */
-function syncQuotaAccount(accountId) {
+function syncQuotaAccount(accountId, accountSnapshot) {
   if (!accountId) return false;
   if (!sharedQuotaAccountId) {
     sharedQuotaAccountId = accountId;
@@ -76,15 +83,16 @@ function syncQuotaAccount(accountId) {
     sharedQuotaForceInflight = null;
     sharedQuotaFollowInflight = null;
     sharedQuotaAccountId = accountId;
-    notifySharedQuota();
+    // 先同步身份与用量，再允许新账号的额度进入两个入口。
+    notifySharedQuota({ accountId, snapshot: accountSnapshot });
     return true;
   }
   sharedQuotaAccountId = accountId;
   return false;
 }
 
-function updateSharedQuotaCache(quota, accountId) {
-  const switched = syncQuotaAccount(accountId);
+function updateSharedQuotaCache(quota, accountId, accountSnapshot) {
+  const switched = syncQuotaAccount(accountId, accountSnapshot);
   if (!quota?.rows?.length) return switched;
   if (switched || isNewerQuota(quota, sharedQuotaCache)) {
     sharedQuotaCache = quota;
@@ -93,22 +101,58 @@ function updateSharedQuotaCache(quota, accountId) {
   return switched;
 }
 
-function loadSharedQuota(force = false, follow = false) {
+function waitForSharedQuota(entry, signal) {
+  const aborted = () => new DOMException("额度读取已取消", "AbortError");
+  if (signal?.aborted) return Promise.reject(aborted());
+  entry.waiters += 1;
+  return new Promise((resolve, reject) => {
+    let active = true;
+    const finish = () => {
+      if (!active) return false;
+      active = false;
+      entry.waiters -= 1;
+      signal?.removeEventListener?.("abort", onAbort);
+      return true;
+    };
+    const onAbort = () => {
+      if (!finish()) return;
+      if (entry.waiters === 0 && !entry.settled) {
+        if (sharedQuotaInflight === entry) sharedQuotaInflight = null;
+        if (sharedQuotaForceInflight === entry) sharedQuotaForceInflight = null;
+        if (sharedQuotaFollowInflight === entry) sharedQuotaFollowInflight = null;
+        entry.controller.abort();
+      }
+      reject(aborted());
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    entry.task.then(
+      (value) => { if (finish()) resolve(value); },
+      (error) => { if (finish()) reject(error); },
+    );
+  });
+}
+
+function loadSharedQuota(force = false, follow = false, signal) {
+  if (signal?.aborted) return Promise.reject(new DOMException("额度读取已取消", "AbortError"));
   // Read the backend's in-flight flag even when the client already has a fresh snapshot.
   // This lets an open panel follow a calibration started after an ACP turn.
   // 强制刷新也做前端并发合并，避免设置页与底部胶囊同时触发双请求
-  if (force && sharedQuotaForceInflight) return sharedQuotaForceInflight;
-  if (follow && sharedQuotaFollowInflight) return sharedQuotaFollowInflight;
-  if (follow && sharedQuotaForceInflight) return sharedQuotaForceInflight;
+  if (force && sharedQuotaForceInflight) return waitForSharedQuota(sharedQuotaForceInflight, signal);
+  if (follow && sharedQuotaFollowInflight) return waitForSharedQuota(sharedQuotaFollowInflight, signal);
+  if (follow && sharedQuotaForceInflight) return waitForSharedQuota(sharedQuotaForceInflight, signal);
   if (!force && !follow && (sharedQuotaForceInflight || sharedQuotaInflight)) {
-    return sharedQuotaForceInflight || sharedQuotaInflight;
+    return waitForSharedQuota(sharedQuotaForceInflight || sharedQuotaInflight, signal);
   }
   const serialAtStart = sharedQuotaAccountSerial;
   const accountAtStart = sharedQuotaAccountId;
-  const task = callApi(
+  const entry = {
+    controller: typeof AbortController === "function" ? new AbortController() : { signal: undefined, abort() {} },
+    waiters: 0, settled: false, task: null,
+  };
+  entry.task = callApi(
     force ? "/api/antigravity-acp/quota?force=1"
       : follow ? "/api/antigravity-acp/quota?follow=1" : "/api/antigravity-acp/quota",
-    "GET",
+    "GET", undefined, { signal: entry.controller.signal },
   )
     .then((res) => {
       if (!isCurrentQuotaResponse(serialAtStart, accountAtStart, res?.accountId)) return { discarded: true };
@@ -130,18 +174,19 @@ function loadSharedQuota(force = false, follow = false) {
       throw new Error("未获取到剩余额度数据");
     })
     .finally(() => {
-      if (sharedQuotaInflight === task) sharedQuotaInflight = null;
-      if (sharedQuotaForceInflight === task) sharedQuotaForceInflight = null;
-      if (sharedQuotaFollowInflight === task) sharedQuotaFollowInflight = null;
+      entry.settled = true;
+      if (sharedQuotaInflight === entry) sharedQuotaInflight = null;
+      if (sharedQuotaForceInflight === entry) sharedQuotaForceInflight = null;
+      if (sharedQuotaFollowInflight === entry) sharedQuotaFollowInflight = null;
     });
   if (force) {
-    sharedQuotaForceInflight = task;
+    sharedQuotaForceInflight = entry;
   } else if (follow) {
-    sharedQuotaFollowInflight = task;
+    sharedQuotaFollowInflight = entry;
   } else {
-    sharedQuotaInflight = task;
+    sharedQuotaInflight = entry;
   }
-  return task;
+  return waitForSharedQuota(entry, signal);
 }
 
 function clearSharedQuotaCache() {
@@ -197,15 +242,17 @@ function resolveQuotaGroupForModel(modelId) {
   return "";
 }
 
-function renderQuotaProgress(remaining, height = 6) {
+function renderQuotaProgress({ remaining, period, disabled }, groupLabel, surface, height = 6) {
   const pct = Math.max(0, Math.min(100, Number(remaining) || 0));
   return h(
     "div",
     {
       role: "progressbar",
+      "aria-label": `${groupLabel} · ${QUOTA_PERIOD_LABELS[period] || period}剩余额度（${surface}）`,
       "aria-valuemin": 0,
       "aria-valuemax": 100,
       "aria-valuenow": pct,
+      ...(disabled ? { "aria-valuetext": "已停用（已达上级限额）" } : {}),
       style: {
         width: "100%",
         height,
@@ -235,6 +282,8 @@ exports.QUOTA_GROUPS = QUOTA_GROUPS;
 exports.QUOTA_PERIOD_LABELS = QUOTA_PERIOD_LABELS;
 exports.QUOTA_PERIOD_SHORT = QUOTA_PERIOD_SHORT;
 exports.sharedQuotaListeners = sharedQuotaListeners;
+exports.usageResetListeners = usageResetListeners;
+exports.publishUsageReset = publishUsageReset;
 exports.beginSharedMutation = beginSharedMutation;
 exports.isCurrentSharedMutation = isCurrentSharedMutation;
 exports.isCurrentQuotaResponse = isCurrentQuotaResponse;

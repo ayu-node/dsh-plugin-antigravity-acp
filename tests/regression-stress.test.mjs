@@ -625,7 +625,7 @@ test('preResumeLatestWarmSession 飞行期间发出首句应复用该恢复任�
   try {
     const mgr = new AntigravitySessionManager({ profileDir: sandbox, disablePrewarm: false });
     mgr.warmSessions.set('sess_persist_1', {
-      sessionId: 'sess_persist_1',
+      sessionId: 'sess_persist_1', hostSessionId: 'host', replyHash: 'a1',
       systemToolsHash: 'sys_h1',
       messageHashes: ['m1'],
       model: 'gemini-4-neon',
@@ -672,6 +672,7 @@ test('preResumeLatestWarmSession 飞行期间发出首句应复用该恢复任�
     const prePromise = mgr.preResumeLatestWarmSession();
     // 2. 预恢复尚未完成时，用户立即发出重启后首句
     const matched = mgr.matchWarmSession({
+      hostSessionId: 'host',
       systemToolsHash: 'sys_h1',
       messageHashes: ['m1', 'a1', 'm2'],
       messages: [

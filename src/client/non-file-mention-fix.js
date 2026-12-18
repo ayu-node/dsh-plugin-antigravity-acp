@@ -74,6 +74,15 @@ function isNonFileMention(raw) {
  */
 function installNonFileMentionFix() {
   if (typeof document === "undefined") return () => {};
+  // Never infer ownership from the currently selected model: historical messages may use another provider.
+  const isPluginMessage = (el) => {
+    const message = el?.closest?.('[data-message-id], [data-antigravity-acp-message]');
+    return Boolean(message && (
+      message.getAttribute('data-antigravity-acp-message') === 'true' ||
+      message.getAttribute('data-provider') === 'antigravity-acp' ||
+      message.getAttribute('data-message-provider') === 'antigravity-acp'
+    ));
+  };
   const STYLE_ID = "dsh-antigravity-nonfile-mention-fix";
   let styleEl = document.getElementById(STYLE_ID);
   if (!styleEl) {
@@ -98,28 +107,27 @@ function installNonFileMentionFix() {
   const patchNode = (el) => {
     if (!el || el.nodeType !== 1) return;
     const text = (el.getAttribute("title") || el.textContent || "").trim();
-    if (el.dataset.dshNonfileText === text) return;
+    const shouldPatch = isPluginMessage(el) && isNonFileMention(text);
+    if (el.dataset.dshNonfileText === text && (el.dataset.dshNonfileCode === "1") === shouldPatch) return;
     el.dataset.dshNonfileText = text;
-    if (isNonFileMention(text)) {
+    if (shouldPatch) {
       if (el.dataset.dshNonfileCode !== "1") {
-        el.dataset.dshOrigAriaLabel = el.getAttribute("aria-label") || "";
-        el.dataset.dshOrigTabindex = el.getAttribute("tabindex") ?? "";
+        const originalLabel = el.getAttribute("aria-label");
+        el.dataset.dshOrigAriaPresent = originalLabel === null ? "0" : "1";
+        el.dataset.dshOrigAriaLabel = originalLabel ?? "";
       }
       el.dataset.dshNonfileCode = "1";
       el.setAttribute("aria-label", text);
-      el.setAttribute("tabindex", "-1");
     } else if (el.dataset.dshNonfileCode) {
       // 流式输出中途从命令前缀增长为真实路径（如 /us -> /usr/local/bin/agy）时，完整还原原属性
       delete el.dataset.dshNonfileCode;
-      if (el.dataset.dshOrigAriaLabel) {
+      if (el.dataset.dshOrigAriaPresent === "1") {
         el.setAttribute("aria-label", el.dataset.dshOrigAriaLabel);
+      } else {
+        el.removeAttribute("aria-label");
       }
-      if (el.dataset.dshOrigTabindex !== undefined) {
-        if (el.dataset.dshOrigTabindex === "") el.removeAttribute("tabindex");
-        else el.setAttribute("tabindex", el.dataset.dshOrigTabindex);
-      }
+      delete el.dataset.dshOrigAriaPresent;
       delete el.dataset.dshOrigAriaLabel;
-      delete el.dataset.dshOrigTabindex;
     }
   };
 
@@ -187,19 +195,13 @@ function installNonFileMentionFix() {
     const target = e.target && typeof e.target.closest === "function"
       ? e.target.closest('button[data-dsh-nonfile-code="1"]')
       : null;
-    if (!target) return;
+    if (!target || !isPluginMessage(target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
   };
 
-  const onInterceptKeyDown = (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    onInterceptClick(e);
-  };
-
   document.addEventListener("click", onInterceptClick, true);
-  document.addEventListener("keydown", onInterceptKeyDown, true);
 
   let observer = null;
   const observeRoot = document.body || document.documentElement;
@@ -238,7 +240,6 @@ function installNonFileMentionFix() {
       rafId = 0;
     }
     document.removeEventListener("click", onInterceptClick, true);
-    document.removeEventListener("keydown", onInterceptKeyDown, true);
     if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
   };
 }

@@ -300,7 +300,7 @@ test('多轮 ACP Session 前缀指纹匹配：续接命中增量缓存，中途�
 
   // 模拟第一轮已缓存的热会话
   mgr.warmSessions.set('sess-1', {
-    sessionId: 'sess-1',
+    sessionId: 'sess-1', hostSessionId: 'host', replyHash: ha0,
     systemToolsHash: sysHash,
     messageHashes: [h0],
     model: 'gemini-4-neon',
@@ -312,7 +312,7 @@ test('多轮 ACP Session 前缀指纹匹配：续接命中增量缓存，中途�
 
   // 正常第二轮续接：应命中 sess-1，立即原子加锁 busy=true，避免并发重复分配
   const hit = mgr.matchWarmSession({
-    systemToolsHash: sysHash,
+    hostSessionId: 'host', systemToolsHash: sysHash,
     messageHashes: [h0, ha0, h1],
     messages: [m0, a0, m1],
   });
@@ -324,7 +324,7 @@ test('多轮 ACP Session 前缀指纹匹配：续接命中增量缓存，中途�
 
   // 锁定期间并发再次匹配同一会话应返回 undefined
   const concurrentHit = mgr.matchWarmSession({
-    systemToolsHash: sysHash,
+    hostSessionId: 'host', systemToolsHash: sysHash,
     messageHashes: [h0, ha0, h1],
     messages: [m0, a0, m1],
   });
@@ -333,7 +333,7 @@ test('多轮 ACP Session 前缀指纹匹配：续接命中增量缓存，中途�
 
   // 中途切到其他供应商聊了一轮（多了 a1）再切回：应返回 undefined，安全触发重建
   const miss = mgr.matchWarmSession({
-    systemToolsHash: sysHash,
+    hostSessionId: 'host', systemToolsHash: sysHash,
     messageHashes: [h0, ha0, h1, ha1, h2],
     messages: [m0, a0, m1, a1, m2],
   });
@@ -394,7 +394,7 @@ test('热会话在首字输出前过期失败时，自动无感新建会话并�
     async *streamTurn(opts) {
       calls.push({ reuseSessionId: opts.reuseSession?.sessionId, prompt: opts.prompt });
       if (opts.reuseSession) {
-        throw new Error('ACP 错误 [-32001]: session expired');
+        throw Object.assign(new Error('ACP 错误 [-32001]: session expired'), { code: 'ACP_SESSION_EXPIRED' });
       }
       yield { kind: 'text', text: '重建后正常回答' };
     },
@@ -403,6 +403,7 @@ test('热会话在首字输出前过期失败时，自动无感新建会话并�
   const adapter = new AntigravityLlmAdapter(fakeManager);
   const emitted = [];
   for await (const evt of adapter.stream({
+    sessionId: 'host',
     messages: [
       { role: 'user', content: [{ type: 'text', text: '第一轮' }] },
       { role: 'assistant', content: [{ type: 'text', text: '第一轮回复' }] },
@@ -589,7 +590,7 @@ test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与
   try {
     const m1 = new AntigravitySessionManager({ profileDir: tmp, disablePrewarm: true });
     m1.warmSessions.set('sess-persist-1', {
-      sessionId: 'sess-persist-1',
+      sessionId: 'sess-persist-1', hostSessionId: 'host', replyHash: 'previous',
       systemToolsHash: 'sys-h1',
       messageHashes: ['m1'],
       model: 'gemini-4-neon',
@@ -623,9 +624,9 @@ test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与
     assert.equal(taken?.sessionId, 'prewarm-1');
     assert.equal(m2._takePrewarmedSession({ systemToolsHash: 'sys-h1', cwd: tmp }), undefined);
 
-    // 相同前缀长度时，优先命中当前内存活跃会话（!needsResume）而非旧磁盘会话
+    // 相同前缀长度时，只有上条回复一致的内存条目可命中；不能靠新旧时间猜测。
     m2.warmSessions.set('sess-active-new', {
-      sessionId: 'sess-active-new',
+      sessionId: 'sess-active-new', hostSessionId: 'host', replyHash: 'current',
       systemToolsHash: 'sys-h1',
       messageHashes: ['m1'],
       lastUsedAt: Date.now() + 1000,
@@ -633,10 +634,12 @@ test('AntigravitySessionManager 支持热会话磁盘持久化跨重启恢复与
       needsResume: false,
     });
     const picked = m2.matchWarmSession({
+      hostSessionId: 'host',
       systemToolsHash: 'sys-h1',
-      messageHashes: ['m1', 'm2'],
+      messageHashes: ['m1', 'current', 'm2'],
       messages: [
         { role: 'user', content: '你好' },
+        { role: 'assistant', content: 'current' },
         { role: 'user', content: '1+1' },
       ],
     });
@@ -822,16 +825,16 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
   // 1. computeSystemToolsHash 命中缓存一致、与旧版结构比特级一致，且原地 push 工具后立即失效重算
   const { stableHash, normalizeVolatileSystemPrompt } = await import('../lib/tool-bridge.js');
   const tools = [{ name: 't1', description: 'd1', parameters: { type: 'object' } }];
-  const hashA1 = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:00', tools });
-  const hashA2 = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:01', tools });
+  const hashA1 = computeSystemToolsHash({ systemPrompt: 'Current time: 2026-12-06 18:00', tools });
+  const hashA2 = computeSystemToolsHash({ systemPrompt: 'Current time: 2026-12-06 18:01', tools });
   const expectedLegacyHash = stableHash({
-    systemPrompt: normalizeVolatileSystemPrompt('sys 2026-12-06 18:00'),
+    systemPrompt: normalizeVolatileSystemPrompt('Current time: 2026-12-06 18:00'),
     tools: [{ name: 't1', description: 'd1', parameters: { type: 'object' } }],
   });
   assert.equal(hashA1, expectedLegacyHash, '输出哈希必须与旧版结构 100% 比特级一致');
   assert.equal(hashA1, hashA2);
   tools.push({ name: 't2', description: 'd2', parameters: { type: 'object' } });
-  const hashB = computeSystemToolsHash({ systemPrompt: 'sys 2026-12-06 18:01', tools });
+  const hashB = computeSystemToolsHash({ systemPrompt: 'Current time: 2026-12-06 18:01', tools });
   assert.notEqual(hashA1, hashB);
 
   // 2. extractAcpImages 多图并行读取且严格保持原顺序
@@ -842,9 +845,9 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
       {
         role: 'user',
         content: [
-          { type: 'image', attachment: { id: 'img-1' } },
-          { type: 'image', attachment: { id: 'img-2' } },
-          { type: 'image', attachment: { id: 'img-3' } },
+          { type: 'image', attachment: { id: 'img-1', size: 5 } },
+          { type: 'image', attachment: { id: 'img-2', size: 5 } },
+          { type: 'image', attachment: { id: 'img-3', size: 5 } },
         ],
       },
     ],
@@ -1002,7 +1005,7 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
     }, /预计 2小时5分后重置/);
     assert.equal(warmMap.has('sess-dirty'), false, '触发额度报错的脏轮次应从 warmSessions 剔除');
 
-    // 8. 收尾优化回归：asyncArchive 异步并发归档不阻塞主线程且落盘完整、preResumeLatestWarmSession 后台预恢复
+    // 8. asyncArchive 不在落盘前承诺路径，也不保存私人长输出；preResumeLatestWarmSession 后台预恢复
     const asyncTmp = mkdtempSync(join(tmpdir(), 'dsh-agy-async-arch-'));
     try {
       const msgs = [];
@@ -1014,18 +1017,17 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
       msgs.push({ role: 'user', content: 'next' });
       const promptAsync = buildConversationPrompt(msgs, undefined, { archiveDir: asyncTmp, asyncArchive: true });
       const paths = [...promptAsync.matchAll(/完整原文见：([^\r\n；]+?\.txt)/g)].map((m) => m[1]);
-      assert.equal(paths.length, 10);
-      await new Promise((r) => setTimeout(r, 150));
-      const { existsSync, readFileSync } = await import('node:fs');
-      assert.ok(paths.every((p) => existsSync(p)), '异步并发归档的所有文件应完整落盘');
-      assert.ok(readFileSync(paths[0], 'utf8').includes('// async_1'));
+      assert.equal(paths.length, 0);
+      assert.match(promptAsync, /原文未保存/u);
+      const { readdirSync } = await import('node:fs');
+      assert.deepEqual(readdirSync(asyncTmp), []);
     } finally {
       rmSync(asyncTmp, { recursive: true, force: true });
     }
 
     const preResumeMgr = new AntigravitySessionManager({ profileDir: join(tmp, 'preresume') });
     preResumeMgr.warmSessions.set('sess-recent', {
-      sessionId: 'sess-recent',
+      sessionId: 'sess-recent', hostSessionId: 'host', replyHash: 'a1',
       systemToolsHash: 'h1',
       messageHashes: ['m1'],
       lastUsedAt: Date.now() - 60_000,
@@ -1101,4 +1103,40 @@ test('性能优化回归：computeSystemToolsHash 缓存失效、extractAcpImage
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function catalogFixture(entries) {
+  const rows = entries.map(e => '- `' + e.name + '`: ' + e.description.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'));
+  return { role: 'user', source: { kind: 'skill-catalog', form: 'catalog', entries },
+    content: [{ type: 'text', text: ['<system-reminder>', 'header', '<available_skills>', ...rows,
+      '</available_skills>', 'call skill by name', '</system-reminder>'].join('\n') }] };
+}
+
+test('目录瘦身：精确保留长描述、转义、顺序及边界，仅合并完全相同的重复项和相邻快照', () => {
+  const a = { name: 'skill-a', description: '中文'.repeat(210) + '仅当 A&B < C > D' };
+  const b = { name: 'skill-b', description: a.description };
+  const cat = catalogFixture([a,b,a]);
+  const original = JSON.stringify(cat);
+  const items = [cat,structuredClone(cat),{ role:'user',content:'request' }];
+  const expected = '[user]\n<system-reminder>\nheader\n<available_skills>\n' +
+    ['skill-a','skill-b'].map(n => n + ': ' + '中文'.repeat(210) + '仅当 A&amp;B &lt; C &gt; D').join('\n') +
+    '\n</available_skills>\ncall skill by name\n</system-reminder>\n\n[user]\nrequest';
+  assert.equal(buildConversationPrompt(items), expected);
+  assert.equal(buildIncrementalPrompt(items), expected);
+  assert.ok(buildConversationPrompt([{ role:'assistant',content:'past' },...items]).endsWith(expected));
+  assert.equal(JSON.stringify(cat),original);
+  assert.notEqual(computeMessageHash(cat),computeMessageHash({...cat,source:undefined}));
+  assert.notEqual(computeMessageHash(cat),computeMessageHash({...cat,source:{...cat.source,update:true}}));
+  assert.notEqual(computeMessageHash(cat), computeMessageHash(catalogFixture([a,{...b,description:'changed'}])));
+});
+
+test('目录瘦身：普通文字、含附件、更新、不完整、同名冲突和内容不符均原样保留', () => {
+  const a = {name:'test',description:'desc'};
+  const cat = catalogFixture([a]);
+  for (const msg of [{...cat,source:undefined}, {...cat,role:'assistant'}, {...cat,content:[...cat.content,{type:'image'}]},
+    {...cat,source:{...cat.source,incomplete:true}}, {...cat,source:{...cat.source,update:true}},
+    {...cat,source:{...cat.source,entries:[{...a,description:'other'}]}},catalogFixture([a,{...a,description:'different'}])]) {
+    assert.equal(buildIncrementalPrompt([msg,msg]).split(msg.content[0].text).length,3);
+  }
+  assert.equal(buildIncrementalPrompt([cat,{role:'user',content:'other'},cat]).split('header').length,3);
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { EventEmitter } from 'node:events';
 import childProcess from 'node:child_process';
@@ -10,7 +10,7 @@ import test from 'node:test';
 import { AntigravityAccountStore } from '../lib/accounts.js';
 import { invalidateAgyBinaryCache, probeAgyVersion } from '../lib/agy-binary.js';
 
-const testRoot = resolve(dirname(fileURLToPath(import.meta.url)));
+const testRoot = resolve(tmpdir());
 function fixture(prefix) {
   const root = mkdtempSync(join(testRoot, prefix));
   assert.equal(dirname(resolve(root)).toLowerCase(), testRoot.toLowerCase());
@@ -117,7 +117,7 @@ test('corrupt account index uses valid recovery or safe read-only state', () => 
 });
 
 test('usage signature changes when authentication verification state changes', () => {
-  const source = readFileSync(join(testRoot, '..', 'lib', 'client.js'), 'utf8');
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
   let client;
   runInNewContext(source.replace('return { inject, apply };',
     'return { inject, apply, usageStatusSignature };'), {
