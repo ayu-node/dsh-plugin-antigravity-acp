@@ -66,15 +66,18 @@ function boot(work, version, mode, origin, profile = 'synthetic') {
     { cwd: join(work, 'plugin'), env, stdio: 'inherit', timeout: 20000, windowsHide: true });
 }
 
-function exportOld(work, active, version, commit) {
+function exportOld(active, version, commit) {
   const repo = process.env.ACP_TEST_REPOSITORY || root;
   const git = argv => execFileSync('git', ['-C', repo, ...argv], { encoding: 'utf8' });
   if (version !== '0.7.0') {
     assert.equal(git(['rev-parse', 'v' + version + '^{commit}']).trim(), commit, 'unexpected tag: ' + version);
   }
-  const old = join(work, 'old.tar');
-  git(['archive', '--format=tar', '-o', old, commit, '--', 'package.json', 'lib', 'vendor', 'LICENSE', 'cordis.patch.yml']);
-  execFileSync('tar', ['-xf', old, '-C', active]);
+  // Keep the Unicode workspace. Legacy tar may lose non-ASCII paths in argv.
+  // Transfer binary data, not a UTF-8 string, and let Node set the working directory.
+  const archive = execFileSync('git', ['archive', '--format=tar', commit, '--',
+    'package.json', 'lib', 'vendor', 'LICENSE', 'cordis.patch.yml'],
+    { cwd: repo, windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
+  execFileSync('tar', ['-xf', '-'], { cwd: active, input: archive, windowsHide: true });
 }
 
 function rehearse(parent, tgz, zip, version, directory) {
@@ -84,7 +87,11 @@ function rehearse(parent, tgz, zip, version, directory) {
   const state = path('synthetic');
   mkdirSync(active);
   if (directory) version = stagePrevious(active, directory);
-  else exportOld(work, active, version, baselineVersions[version]);
+  else exportOld(active, version, baselineVersions[version]);
+  // Regression: never trade the Chinese + space case for a simpler ASCII path.
+  assert(work.startsWith(join(parent, '旧版 升级-')));
+  assert.equal(JSON.parse(readFileSync(path('plugin/package.json'))).version, version);
+  assert(readFileSync(join(active, 'lib/index.js')).length > 0, 'empty historical entry');
   const oldFiles = snapshot(active);
   const old = mode => boot(work, version, mode, version);
   const next = mode => boot(work, pkg.version, mode, version);

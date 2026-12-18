@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AntigravityLlmAdapter } from '../lib/llm-adapter.js';
 import { collectTurnImages, readTurnImages } from '../lib/tool-bridge.js';
-import { invalidateAgyBinaryCache, locateAgyBinary } from '../lib/agy-binary.js';
+import { defaultBaseDir, invalidateAgyBinaryCache, locateAgyBinary } from '../lib/agy-binary.js';
 import { registerAuthRoutes } from '../lib/api/routes/auth.js';
 
 const source = (name) => readFileSync(join(import.meta.dirname, '..', 'src', 'client', name), 'utf8');
@@ -70,14 +70,23 @@ test('延迟读图失败不会降级为纯文本成功', async () => {
 
 test('手动刷新状态走原刷新路由的轻量模式，并使 CLI 路径缓存失效', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-status-refresh-'));
-  const old = { LOCALAPPDATA: process.env.LOCALAPPDATA, PATH: process.env.PATH,
+  const old = { HOME: process.env.HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+    LOCALAPPDATA: process.env.LOCALAPPDATA, PATH: process.env.PATH,
     DSH_ANTIGRAVITY_BINARY: process.env.DSH_ANTIGRAVITY_BINARY };
   const routes = new Map();
   let modelRefreshes = 0;
   let notifications = 0;
   try {
     delete process.env.DSH_ANTIGRAVITY_BINARY;
+    process.env.HOME = join(root, 'home');
+    process.env.XDG_DATA_HOME = join(root, 'xdg');
     process.env.LOCALAPPDATA = join(root, 'localappdata');
+    const managedBase = process.platform === 'win32'
+      ? join(root, 'localappdata', 'DSH-Antigravity-ACP')
+      : process.platform === 'darwin'
+        ? join(root, 'home', 'Library', 'Application Support', 'DSH-Antigravity-ACP')
+        : join(root, 'xdg', 'dsh-antigravity-acp');
+    assert.equal(defaultBaseDir(), managedBase);
     const pathDir = join(root, 'path');
     mkdirSync(pathDir);
     process.env.PATH = pathDir;
@@ -93,7 +102,8 @@ test('手动刷新状态走原刷新路由的轻量模式，并使 CLI 路径缓
       notifyAdapterUpdated() { notifications++; },
     });
     assert.equal(locateAgyBinary()?.source, 'path');
-    const managedDir = join(process.env.LOCALAPPDATA, 'DSH-Antigravity-ACP', 'bin');
+    assert.equal(locateAgyBinary()?.executablePath, join(pathDir, exe));
+    const managedDir = join(managedBase, 'bin');
     mkdirSync(managedDir, { recursive: true });
     writeFileSync(join(managedDir, exe), 'new');
     assert.equal(locateAgyBinary()?.source, 'path', '旧缓存复现');
@@ -103,6 +113,8 @@ test('手动刷新状态走原刷新路由的轻量模式，并使 CLI 路径缓
     }));
     const data = await response.json();
     assert.equal(data.cli.source, 'local');
+    assert.equal(data.cli.executablePath, join(managedDir, exe));
+    assert.equal(locateAgyBinary()?.executablePath, join(managedDir, exe));
     assert.equal(data.skipModelProbe, true);
     assert.equal(modelRefreshes, 0);
     assert.equal(notifications, 0);

@@ -1,16 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AntigravitySessionManager } from '../lib/acp-client.js';
-import { installOfficialAgyCli } from '../lib/agy-binary.js';
+import { installOfficialAgyCli, OFFICIAL_MANIFEST_BASE, officialCliTarget, parseOfficialCliManifest } from '../lib/agy-binary.js';
 import { buildConversationPrompt, extractAcpImages } from '../lib/tool-bridge.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const temp = (name) => mkdtempSync(join(tmpdir(), name));
-const releaseUrl = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/windows-x64/cli_windows_x64.exe';
+
+// The transport is synthetic. Exercise real archive extraction on Unix and raw bytes on Windows.
+function releaseFixture(root, bytes, platform = process.platform, entry = 'agy') {
+  const target = officialCliTarget(platform);
+  assert.ok(target);
+  const windows = platform === 'win32';
+  let payload = bytes;
+  if (!windows) {
+    const cwd = mkdtempSync(join(root, 'fixture-'));
+    writeFileSync(join(cwd, entry), bytes);
+    payload = execFileSync('tar', ['-czf', '-', entry], { cwd, windowsHide: true });
+  }
+  const url = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-test/' +
+    target + (windows ? '/agy.exe' : '/agy.tar.gz');
+  const manifest = { version: '1.5.28', url, sha512: createHash('sha512').update(payload).digest('hex') };
+  return { manifest, payload, target };
+}
+
+test('CLI 合成发布包：Windows 原始字节，macOS/Linux 使用可解压且逐字节匹配的 tar.gz', () => {
+  const root = temp('dsh-release-fixture-');
+  try {
+    const bytes = Buffer.from('fixture-content');
+    for (const platform of ['win32', 'darwin', 'linux']) {
+      const { manifest, payload } = releaseFixture(root, bytes, platform);
+      const release = parseOfficialCliManifest(manifest, platform);
+      assert.equal(release.executableName, platform === 'win32' ? 'agy.exe' : 'agy');
+      assert.equal(release.sha512, createHash('sha512').update(payload).digest('hex'));
+      if (platform === 'win32') {
+        assert.equal(release.format, 'executable');
+        assert.deepEqual(payload, bytes);
+      } else {
+        assert.equal(release.format, 'tar.gz');
+        const output = execFileSync('tar', ['-xzOf', '-', 'agy'], { input: payload, windowsHide: true });
+        assert.deepEqual(output, bytes);
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function oldToolMessages(body) {
   const messages = [];
@@ -154,37 +194,57 @@ test('CLI 流式下载增量校验后替换，失败或取消保留旧文件并�
   const oldFetch = globalThis.fetch;
   try {
     const bin = join(root, 'bin');
-    const target = join(bin, 'agy.exe');
-    const { mkdirSync } = await import('node:fs');
+    const windows = process.platform === 'win32';
+    const exe = windows ? 'agy.exe' : 'agy';
+    const target = join(bin, exe);
     mkdirSync(bin);
     const old = Buffer.from('old-cli');
     const fresh = Buffer.from('new-cli-stream');
+    const fixture = releaseFixture(root, fresh);
     writeFileSync(target, old);
-    let payload = fresh;
+    let payload = fixture.payload;
     let controller;
-    globalThis.fetch = async (url) => url.endsWith('.json')
-      ? { ok: true, json: async () => ({ version: '1.5.28', url: releaseUrl, sha512: createHash('sha512').update(fresh).digest('hex') }) }
-      : { ok: true, headers: { get: () => String(payload.length) }, body: (async function* () {
-          yield payload.subarray(0, 3);
-          if (controller) controller.abort();
-          yield payload.subarray(3);
-        })() };
+    const assertClean = () => assert.deepEqual(readdirSync(bin), [exe]);
+    globalThis.fetch = async (url) => {
+      if (url === OFFICIAL_MANIFEST_BASE + '/' + fixture.target + '.json') {
+        return { ok: true, json: async () => fixture.manifest };
+      }
+      assert.equal(url, fixture.manifest.url);
+      return { ok: true, headers: { get: () => String(payload.length) }, body: (async function* () {
+        yield payload.subarray(0, 3);
+        if (controller) controller.abort();
+        yield payload.subarray(3);
+      })() };
+    };
 
-    await installOfficialAgyCli({ baseDir: root, beforeReplace: async () => assert.deepEqual(readFileSync(target), old) });
+    let replacements = 0;
+    const result = await installOfficialAgyCli({ baseDir: root, beforeReplace: async () => {
+      replacements++;
+      assert.deepEqual(readFileSync(target), old);
+    } });
+    assert.equal(replacements, 1);
+    assert.equal(result.executablePath, target);
     assert.deepEqual(readFileSync(target), fresh);
-    assert.equal(readdirSync(bin).filter((name) => name.startsWith('.agy-download-')).length, 0);
+    if (!windows) assert.equal(statSync(target).mode & 0o777, 0o755);
+    assertClean();
 
     writeFileSync(target, old);
     payload = Buffer.from('bad-hash');
     await assert.rejects(installOfficialAgyCli({ baseDir: root }), /SHA-512/u);
     assert.deepEqual(readFileSync(target), old);
-    assert.equal(readdirSync(bin).filter((name) => name.startsWith('.agy-download-')).length, 0);
+    assertClean();
 
-    payload = fresh;
+    payload = fixture.payload;
+    await assert.rejects(installOfficialAgyCli({
+      baseDir: root, beforeReplace: async () => { throw new Error('synthetic replace failure'); },
+    }), /synthetic replace failure/u);
+    assert.deepEqual(readFileSync(target), old);
+    assertClean();
+
     controller = new AbortController();
     await assert.rejects(installOfficialAgyCli({ baseDir: root, signal: controller.signal }), /取消|aborted/u);
     assert.deepEqual(readFileSync(target), old);
-    assert.equal(readdirSync(bin).filter((name) => name.startsWith('.agy-download-')).length, 0);
+    assertClean();
   } finally {
     globalThis.fetch = oldFetch;
     rmSync(root, { recursive: true, force: true });
