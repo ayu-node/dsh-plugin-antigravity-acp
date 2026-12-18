@@ -1367,7 +1367,8 @@ for (const [name, content, expected, opts] of [
     const f = fixture(t);
     await f.run([user(content)], {tools:[nativeGlob], ...opts});
     const prompt = f.prompts[0].prompt[0].text;
-    assert.equal(prompt.split('**/sub/**/*.txt').length, expected ? 2 : 1);
+    const example = name === 'original' ? '**/single/**/card-*.txt' : '**/sub/**/*.txt';
+    assert.equal(prompt.split(example).length, expected ? 2 : 1);
     if (expected) {
       assert.ok(Buffer.byteLength(prompt.split('[user]')[0]) <= 112);
       assert.ok(!prompt.includes('**/sub/*.txt'));
@@ -1382,7 +1383,7 @@ test('RC.5: recursive guidance after arithmetic, once per request and absent on 
   const h = [...first, answer('ok'), user(recursiveGlob)];
   await f.run(h, opts);
   await f.run([...h, answer('ok'), user('只计算 184+7，不调用工具。')], opts);
-  assert.deepEqual(f.prompts.map(p=>p.prompt[0].text.split('**/sub/**/*.txt').length), [1,2,1]);
+  assert.deepEqual(f.prompts.map(p=>p.prompt[0].text.split('**/single/**/card-*.txt').length), [1,2,1]);
   assert.equal(f.created.length, 1);
 });
 
@@ -2631,9 +2632,11 @@ for (const [name, text, expected, opts] of [
     assert.ok(body.includes(text));
     const guidance = body.split('[user]')[0];
     assert.equal(guidance.includes('**/sub/*.txt'), expected === 'direct');
-    assert.equal(guidance.includes('**/sub/**/*.txt'), expected === 'recursive');
+    const specific = name === 'first turn' || name === 'no tool name';
+    const sample = specific ? '**/single/**/card-*.txt' : '**/sub/**/*.txt';
+    assert.equal(guidance.includes(sample), expected === 'recursive');
     if (expected === 'recursive') {
-      assert.ok(guidance.includes('sub/**/*.txt 会漏查'));
+      if (!specific) assert.ok(guidance.includes('sub/**/*.txt 会漏查'));
       assert.ok(Buffer.byteLength(guidance) <= 112);
     }
   });
@@ -2658,5 +2661,32 @@ for (const history of [false, true]) for (const incoming of [false, true]) {
     await f.run([...prior, answer(result), user('继续。')], opts);
     assert.equal(f.created.length, 1);
     assert.ok(!f.prompts[1].prompt[0].text.includes(marker));
+  });
+}
+
+for (const [request, pattern] of [
+  [failedFirstTurn, '**/single/**/card-*.txt'],
+  ['帮我找出根目录下 single 及其全部子目录中以 card- 开头的 txt 文件。', '**/single/**/card-*.txt'],
+  ['在根目录 Assets_2 及所有子目录中查找 img-*.png 文件', '**/Assets_2/**/img-*.png'],
+  ['查找根目录下 foo-bar 及其子目录里以 LOG_ 开头的 .csv 文件', '**/foo-bar/**/LOG_*.csv'],
+  ['查找根目录下 a/b 及其子目录里的 a-*.txt 文件', null],
+  ['查找根目录 a 和 b 及其子目录里的 log-*.txt 文件', null],
+  ['查找根目录 a 及其子目录里的 x-*.txt 和 y-*.txt 文件', null],
+  ['查找根目录 a 及其子目录里以 x- 或 y- 开头的 txt 文件', null],
+  ['查找根目录 a 及其子目录里的 foo/bar-*.txt 文件', null],
+  ['查找根目录 a 及其子目录里的 *.txt 文件，严格使用 pattern="a/**/*.txt"', 'explicit'],
+]) {
+  test('RC.6: bounded glob example: '+request, async t => {
+    const f = fixture(t);
+    await f.run([user(request)], {tools:[nativeGlob]});
+    const body = f.prompts[0].prompt[0].text;
+    const hint = body.split('[user]')[0];
+    assert.ok(body.includes(request));
+    assert.equal(f.prompts.length, 1);
+    if (pattern === 'explicit') return assert.ok(!hint.includes('DSH glob'));
+    if (!pattern) return assert.ok(hint.includes('**/sub/**/*.txt'));
+    assert.ok(hint.includes('pattern="'+pattern+'"'));
+    assert.ok(!hint.includes('sub/**/*.txt'));
+    assert.ok(Buffer.byteLength(hint) <= 112);
   });
 }
