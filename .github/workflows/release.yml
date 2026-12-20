@@ -1,77 +1,114 @@
-name: Release to npm
+name: Verify release candidate
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Leave blank for checks. Only an exact stable tag can request publication.'
+        required: false
+        type: string
+      checksums:
+        description: 'SHA-256 of SHA256SUMS.txt from a prior reviewed verification. Blank means verify only.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      channel: ${{ steps.pack.outputs.channel }}
+      version: ${{ steps.pack.outputs.version }}
+      checksums: ${{ steps.hash.outputs.checksums }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
-      - name: Verify lint, client bundle sync, and unit tests
-        run: npm run verify
-      - name: Verify tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          PKG_VER=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")
-          if [ "$TAG_VER" != "$PKG_VER" ]; then
-            echo "Tag version ($TAG_VER) does not match package.json version ($PKG_VER)"
-            exit 1
-          fi
-      - name: Pack plugin tarball and zip (name + version)
-        id: pack
-        run: |
-          TARBALL=$(npm pack --silent | tail -n 1)
-          ZIPBALL="${TARBALL%.tgz}.zip"
-          mkdir -p _zip_stage
-          tar -xzf "${TARBALL}" -C _zip_stage
-          (cd _zip_stage/package && zip -rq "../../${ZIPBALL}" .)
-          rm -rf _zip_stage
-          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-          echo "zipball=${ZIPBALL}" >> "$GITHUB_OUTPUT"
-      - name: Publish package to npm
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: npm publish --access public
+      - name: Require a reviewed main commit for stable tag verification
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor HEAD origin/main
+      - run: npm run release:source
+      - id: pack
+        run: npm run release:check
+      - run: npm run release:upgrade
+      - run: npm run release:acceptance
+      - id: hash
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: Create GitHub Release with changelog and named assets (.tgz & .zip)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/github-script@v7
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          digest=$(sha256sum "dist/$VERSION/SHA256SUMS.txt" | cut -d' ' -f1)
+          echo "checksums=$digest" >> "$GITHUB_OUTPUT"
+          echo "SHA256SUMS.txt: $digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && steps.pack.outputs.channel == 'stable'
         with:
-          script: |
-            const fs = require('node:fs');
-            const tag = context.ref.replace('refs/tags/', '');
-            const tarball = '${{ steps.pack.outputs.tarball }}';
-            const zipball = '${{ steps.pack.outputs.zipball }}';
-            const release = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              tag_name: tag,
-              name: `dsh-plugin-antigravity-acp ${tag}`,
-              generate_release_notes: true,
-            });
-            for (const [file, mime] of [
-              [tarball, 'application/gzip'],
-              [zipball, 'application/zip'],
-            ]) {
-              if (file && fs.existsSync(file)) {
-                await github.rest.repos.uploadReleaseAsset({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  release_id: release.data.id,
-                  name: file,
-                  data: fs.readFileSync(file),
-                  headers: { 'content-type': mime },
-                });
-              }
-            }
+          name: verified-package
+          path: dist/${{ steps.pack.outputs.version }}/
+          if-no-files-found: error
+          retention-days: 2
+
+  platforms:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: [check, platforms]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'ayu-node/dsh-plugin-antigravity-acp' &&
+      github.ref_type == 'tag' &&
+      needs.check.outputs.channel == 'stable' &&
+      github.ref_protected == true &&
+      inputs.confirm == github.ref_name &&
+      inputs.checksums != '' &&
+      inputs.checksums == needs.check.outputs.checksums &&
+      vars.ENABLE_STABLE_RELEASE == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: stable-release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-package
+          path: verified
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Require npm with trusted publishing support
+        run: |
+          node -e "const [major, minor, patch] = process.argv[1].split('.').map(Number); if (!(major > 11 || major === 11 && (minor > 5 || minor === 5 && patch >= 1))) process.exit(1)" "$(npm --version)"
+      - name: Recheck reviewed files
+        working-directory: verified
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          EXPECTED: ${{ needs.check.outputs.checksums }}
+          REVIEWED: ${{ inputs.checksums }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          test "$CONFIRM" = "$GITHUB_REF_NAME"
+          test "$EXPECTED" = "$REVIEWED"
+          test "$EXPECTED" = "$(sha256sum SHA256SUMS.txt | cut -d' ' -f1)"
+          sha256sum --check --strict SHA256SUMS.txt
+          test -s RELEASE_NOTES.md
+          grep -Eq '^[0-9a-f]{64}  RELEASE_NOTES\.md$' SHA256SUMS.txt
+          test -f "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz"
+          test -f "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.zip"
+      - name: Publish only the verified stable archive
+        working-directory: verified
+        run: npm publish "./dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org
+      - name: Create a new release without replacing old assets
+        working-directory: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.zip" SHA256SUMS.txt payload.sha256 RELEASE_NOTES.md

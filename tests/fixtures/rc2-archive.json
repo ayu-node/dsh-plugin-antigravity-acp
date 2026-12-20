@@ -1,0 +1,99 @@
+{
+  "name": "dsh-plugin-antigravity-acp",
+  "version": "0.9.3-rc.2",
+  "private": true,
+  "baseRelease": "0.8.2",
+  "description": "通过官方 Antigravity CLI (agy acp) 将 Google Antigravity 原生接入 DeepSeek Harness (DSH)，内置多账号管理、官方 CLI 一键安装与 agy-fast 批量加速工具。",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "lib/accounts.js",
+    "lib/acp-client.js",
+    "lib/agy-binary.js",
+    "lib/agy-fast-bridge.js",
+    "lib/agy-fast-tools.js",
+    "lib/api/router.js",
+    "lib/api/routes/accounts.js",
+    "lib/api/routes/auth.js",
+    "lib/api/routes/cli.js",
+    "lib/api/routes/quota.js",
+    "lib/api/routes/settings.js",
+    "lib/api/routes/status.js",
+    "lib/api/routes/usage.js",
+    "lib/client.js",
+    "lib/core/acp-write-budget.js",
+    "lib/core/concurrency.js",
+    "lib/core/container.js",
+    "lib/core/event-bus.js",
+    "lib/core/replace-after-close.js",
+    "lib/core/version.js",
+    "lib/features/agy-fast/index.js",
+    "lib/features/registry.js",
+    "lib/http-api.js",
+    "lib/index.js",
+    "lib/llm-adapter.js",
+    "lib/quota.js",
+    "lib/services/account-coordinator.js",
+    "lib/services/llm/context-optimizer.js",
+    "lib/services/llm/image-input.js",
+    "lib/services/llm/prewarm-handoff.js",
+    "lib/services/llm/stream-buffer.js",
+    "lib/services/llm/tool-bridge/constants.js",
+    "lib/services/llm/tool-bridge/stream-parser.js",
+    "lib/services/llm/turn-lifecycle.js",
+    "lib/services/llm/usage-journal.js",
+    "lib/services/quota/quota-service.js",
+    "lib/tool-bridge.js",
+    "lib/transport/acp-rpc.js",
+    "LICENSE",
+    "vendor/agy-fast/LICENSE",
+    "vendor/agy-fast/mcp-server.mjs",
+    "README.md",
+    "README.en.md",
+    "NOTICE.md",
+    "CHANGELOG.md",
+    "SUPPORT.md"
+  ],
+  "engines": {
+    "node": ">=24",
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "antigravity",
+    "acp",
+    "gemini",
+    "agy-fast"
+  ],
+  "author": "ayu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ayu-node/dsh-plugin-antigravity-acp.git"
+  },
+  "homepage": "https://github.com/ayu-node/dsh-plugin-antigravity-acp#readme",
+  "bugs": {
+    "url": "https://github.com/ayu-node/dsh-plugin-antigravity-acp/issues"
+  },
+  "license": "MIT"
+}

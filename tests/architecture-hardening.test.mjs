@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AntigravityAccountStore } from '../lib/accounts.js';
@@ -516,7 +516,7 @@ test('P2-10: QuotaService 并发升级先返回的旧任务转交新任务 Promi
 
     // 旧的非强制任务先返回，应自动转交正在进行的强制任务 Promise 而非返回 discarded
     releaseNonForce();
-    await Promise.resolve();
+    await new Promise(setImmediate);
     releaseForce();
 
     const [r1, r2] = await Promise.all([p1, p2]);
@@ -614,17 +614,19 @@ test('性能优化 1: 支持 deferred imageBlocksPromise 时读图与 ACP 建连
   assert.deepEqual(order, ['readImage-start', 'streamTurn-start', 'images:1']);
 });
 
-test('性能优化 2 & 5 & 7: asyncSpill 异步落盘不阻塞、list 默认省略 cachedCatalog、单工具 WeakMap 缓存', async () => {
+test('性能优化 2 & 5 & 7: asyncSpill 仅给有界预览、list 默认省略 cachedCatalog、单工具 WeakMap 缓存', async () => {
   const root = makeTempDir('agy-perf-opt-');
   try {
-    // 1. asyncSpill 立即返回路径指针并随后异步写盘
+    // 1. 同步构造提示无法确认后台落盘；不声称已经保存，也不额外留存私人长输出
     const big = 'X'.repeat(210_000);
     const out = buildIncrementalPrompt(
       [{ role: 'tool', toolCallId: 'c1', name: 'read', content: big }],
       undefined,
       { asyncSpill: true, archiveDir: join(root, 'archive') },
     );
-    assert.match(out, /完整原文已保存至：/);
+    assert.match(out, /已截断/u);
+    assert.doesNotMatch(out, /完整原文已保存至：/u);
+    assert.equal(existsSync(join(root, 'archive')), false);
 
     // 2. accountStore.list() 默认不携带大体积 cachedCatalog，传 includeCatalog=true 可按需读取
     const store = new AntigravityAccountStore({

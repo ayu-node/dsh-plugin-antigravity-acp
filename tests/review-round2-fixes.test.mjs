@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { AntigravityAccountStore } from '../lib/accounts.js';
 import { AntigravitySessionManager, formatFriendlyAcpError } from '../lib/acp-client.js';
 import { buildStatusSnapshot, registerAntigravityHttpApi } from '../lib/http-api.js';
 import { loadPersistedQuota, savePersistedQuota } from '../lib/quota.js';
 
-const testRoot = dirname(fileURLToPath(import.meta.url));
+const testRoot = resolve(tmpdir());
 function fixture(prefix) {
   const root = mkdtempSync(join(testRoot, prefix));
   assert.ok(resolve(root).toLowerCase().startsWith((resolve(testRoot) + sep).toLowerCase()));

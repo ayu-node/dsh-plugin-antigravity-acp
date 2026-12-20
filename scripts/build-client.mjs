@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -89,7 +89,19 @@ export function buildClientBundle() {
   return `${header}\n\n${body}\n\n${footer}`;
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false;
+  const canonical = (path) => {
+    try { return realpathSync(path); } catch { return resolve(path); }
+  };
+  const modulePath = canonical(fileURLToPath(metaUrl));
+  const argPath = canonical(argv1);
+  return process.platform === 'win32'
+    ? modulePath.toLowerCase() === argPath.toLowerCase()
+    : modulePath === argPath;
+}
+
+const isMain = isMainModule(import.meta.url, process.argv[1]);
 if (isMain) {
   const isCheckMode = process.argv.includes('--check');
   const output = buildClientBundle();
