@@ -1,5 +1,11 @@
 # 变更记录 / Changes
 
+## 0.9.3-rc.8 · 2026-12-20 · 本地发布候选 / Private release candidate
+
+- 先识别“不需要递归”“不要包含子目录”等范围限制，再判断是否递归。范围冲突、明确禁用工具或指定 pattern 时不追加可选 glob 示例。保留 RC.7 首问识别，不改写请求和模型输出，不改变工具权限。
+- 在同一消息的文本块间识别限制，超过 2048 个 UTF-16 码元时不猜测范围。未更改缓存、恢复、调度或工具执行逻辑。
+- Respect negative search scopes across text blocks. Omit optional glob examples on conflicting scope, tool opt-out, explicit patterns or oversized requests. Keep first-turn handling and the execution path unchanged.
+
 ## 0.9.3-rc.7 · 2026-12-19 · 本地发布候选 / Private release candidate
 
 - 修正新会话中未包裹的时间上下文阻断 glob 提示的问题，仅识别带已知宿主提醒和明确用户来源的尾部组合。保留全部上下文与模型原文，不追加请求。

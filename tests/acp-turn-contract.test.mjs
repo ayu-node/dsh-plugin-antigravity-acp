@@ -1117,8 +1117,8 @@ test('恢复提示：恢复失败完整重建，不把增量提示拼入用户�
 
 // DSH 0.14.1：无工具历史，恢复后先续算，再第一次查子目录。
 // 断言模型真正收到的增量；合成模型输出只用于验证参数交付，不推断真实选参。
-for (const [pre, exact] of [[true, false], [false, false], [true, true], [false, true]]) {
-  test('恢复提示：续算后首次查子目录：' + (exact ? '精确恢复' : '旧版轻量') + '：' + (pre ? '预恢复' : '按需'), async t => {
+for (const optOut of [false, true]) for (const [pre, exact] of [[true, false], [false, false], [true, true], [false, true]]) {
+  test('恢复提示：续算后首次查子目录：' + (exact ? '精确恢复' : '旧版轻量') + '：' + (pre ? '预恢复' : '按需') + (optOut ? '：本轮禁用工具' : ''), async t => {
     const { manager, adapter, client, run, created, prompts, resumes, prewarm } = fixture(t);
     adapter.accountStore = { getActive: () => ({ id: 'A' }) };
     const catalog = JSON.parse(readFileSync(new URL('./dsh-0141-briefs.json', import.meta.url), 'utf8'));
@@ -1138,15 +1138,16 @@ for (const [pre, exact] of [[true, false], [false, false], [true, true], [false,
       manager.config.disablePrewarm = false;
       assert.equal(await manager.preResumeLatestWarmSession(), true);
     }
-    history.push(answer('星河计划：41份'), user('第三天增加5份，三天合计？不调用工具。'));
+    history.push(answer('星河计划：41份'), user('第三天增加5份，三天合计？' + (optOut ? '不调用工具。' : '')));
     client.respond = emit => { emit('星河计划：46份'); return {}; };
     const neutral = await run(history, { tools });
     assert.ok(!neutral.some(e => e.block?.type === 'tool-call'));
     const delta = prompts[1].prompt[0].text;
     assert.equal(records[0].systemPromptAppend, exact ? created[0] : undefined);
     if (exact) assert.ok(created[0].includes('**/sub/*.txt'));
-    assert.equal(delta.split('**/sub/*.txt').length, exact ? 1 : 2);
-    assert.equal(delta.split('**/sub/**/*.txt').length, exact ? 1 : 2);
+    if (!exact) assert.ok(delta.includes('DSH 宿主工具'));
+    assert.equal(delta.split('**/sub/*.txt').length, exact || optOut ? 1 : 2);
+    assert.equal(delta.split('**/sub/**/*.txt').length, exact || optOut ? 1 : 2);
     if (exact) assert.ok(records[0].systemPromptAppend.includes('**/sub/**/*.txt'));
     assert.ok(delta.includes('第三天增加5份'));
     assert.doesNotMatch(delta, /File glob including|星河计划：41份/);
@@ -2791,3 +2792,93 @@ for (const marked of [true,false]) {
     assert.equal(f.prompts[0].prompt[0].text.split('[SampleRole]').length, 2);
   });
 }
+
+// Review the exact optional guidance crossing ACP, not a model's choice of tool.
+const scope8 = '请列出根目录 single 中所有以 card- 开头的 txt 文件，';
+const text8 = text => ({type:'text', text});
+function checkGuidance8(prompt, expected) {
+  const hint = prompt.split('[user]')[0];
+  const kinds = {
+    shallow: '**/sub/*.txt',
+    recursive: '**/single/**/card-*.txt',
+    generic: '**/sub/**/*.txt',
+  };
+  if (expected === 'none') return assert.equal(hint, '');
+  assert.ok(hint.includes(kinds[expected]), hint);
+  assert.equal(hint.split('DSH glob').length, 2);
+  assert.equal(hint.includes('/**/'), expected !== 'shallow');
+}
+
+function scopeCases8(cases) {
+  for (const [request, expected] of cases) for (const clock of [false, true]) {
+    const parts = Array.isArray(request) ? request : [request];
+    test('RC.8: clock='+clock+' '+parts.join('|'), async t => {
+      const f = beta11Fixture(t);
+      const q = question7('');
+      q.content = parts.map(text8);
+      await f.run(clock ? [q, ...tail7] : [q], {tools:[nativeGlob]});
+      assert.equal(f.prompts.length, 1);
+      const prompt = f.prompts[0].prompt[0].text;
+      for (const part of parts) assert.ok(prompt.includes(part));
+      checkGuidance8(prompt, expected);
+      assert.equal(usage12(f).hintBytes ?? 0, Buffer.byteLength(prompt.split('[user]')[0]));
+    });
+  }
+}
+
+scopeCases8([
+  ...['不包含子目录', '不要包含子目录', '不要包括子目录', '不需要递归', '不必递归',
+    '不要递归', '无需递归', '请勿递归', '不要包含任何子目录', '排除子目录']
+    .map(end => [scope8+end+'。','shallow']),
+  [scope8+'非递归。','shallow'],
+  [scope8+'不进行递归搜索。','shallow'],
+  [scope8+'不包括 子目录。','shallow'],
+  ['Find files, do not search recursively.','shallow'],
+  [scope8+'包含子目录。','recursive'],
+  [scope8+'包含所有子目录，排除其它同名目录。','recursive'],
+  ['递归查找根目录 single 中 card-*.txt 和 note-*.txt。','generic'],
+  ['递归查找根目录 single 中除了以 card- 开头的 txt 文件以外的所有 txt 文件。','generic'],
+  [scope8+'递归查找，但不要包含子目录。','none'],
+  [scope8+'只查第一层，同时递归搜索。','none'],
+  [[scope8+'不要包','含子目录。'],'shallow'],
+  [[scope8+'包含子目录。','不需要递归。'],'none'],
+]);
+
+
+scopeCases8([
+  ['不使用工具，只解释如何递归查找 txt 文件。','none'],
+  ['请勿调用工具，只解释如何递归查找 txt 文件。','none'],
+  ['请勿使用任何工具，说明递归查找文件的方法。','none'],
+  ['不要调用 glob，递归查找 txt 文件是什么意思？','none'],
+  ['禁止工具调用。如何递归查找文件？','none'],
+  ['Do not use any tools. Explain how to find files recursively.','none'],
+  [[scope8+'包含子目录。','请勿调用工具。'],'none'],
+  [['请勿调','用工具。'+scope8+'包含子目录。'],'none'],
+  [[scope8+'包含子目录。','pattern="single/*.txt"'],'none'],
+  [scope8+'包含子目录，不要使用其他工具。','recursive'],
+]);
+
+for (const size of [2048,2049]) {
+  test('RC.8: split request length '+size, async t => {
+    const f = beta11Fixture(t);
+    const q = question7('');
+    const end = scope8+'包含子目录。';
+    q.content = [text8('a'.repeat(size-end.length)), text8(end)];
+    await f.run([q], {tools:[nativeGlob]});
+    assert.equal(f.prompts.length, 1);
+    checkGuidance8(f.prompts[0].prompt[0].text, size === 2048 ? 'recursive' : 'none');
+  });
+}
+
+test('RC.8: no optional glob example on lightweight resume when tools are declined', async t => {
+  const f = beta11Fixture(t), opts = {tools:[nativeGlob]};
+  await f.run(first, opts);
+  reloadBinding(f);
+  const request = '请勿调用工具，只解释如何递归查找 txt 文件。';
+  await f.run([...first, answer('ok'), user(request)], opts);
+  assert.equal(f.resumes.length, 1);
+  assert.equal(f.prompts.length, 2);
+  const text = f.prompts[1].prompt[0].text;
+  assert.ok(text.includes(request));
+  assert.doesNotMatch(text, /DSH glob|glob: path=/);
+});
