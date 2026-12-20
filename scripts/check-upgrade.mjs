@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { digest, validateRelease, verifyTree } from './release-policy.mjs';
 import { stagePrevious } from './upgrade-baselines.mjs';
-import { releaseInputs } from './release-inputs.mjs';
+import { releaseInputs, releaseNotes } from './release-inputs.mjs';
 import { activateFixture, baselineVersions, checkRollback, lacksFailover, parseSums, verifyCandidate } from './upgrade-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -18,6 +18,11 @@ const dist = join(root, 'dist', pkg.version);
 const base = pkg.name + '-' + pkg.version;
 const sums = name => parseSums(readFileSync(join(dist, name), 'utf8'));
 const files = [base + '.tgz', base + '.zip', 'payload.sha256'];
+if (lane === 'stable') {
+  const notes = releaseNotes(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), pkg.version);
+  assert.equal(readFileSync(join(dist, 'RELEASE_NOTES.md'), 'utf8'), notes, 'release notes drift');
+  files.push('RELEASE_NOTES.md');
+}
 verifyTree(sums('SHA256SUMS.txt'), Object.fromEntries(files.map(name =>
   [name, digest(readFileSync(join(dist, name)))])));
 const expected = sums('payload.sha256');

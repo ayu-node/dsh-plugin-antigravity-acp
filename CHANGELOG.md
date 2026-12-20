@@ -7,14 +7,16 @@
 - **续聊与启动**：优先处理前台请求，匹配历史和工具配置后恢复会话。不匹配时使用轻量提醒或新会话。过期的空白预热会话会自动释放。
 - **文件检索**：区分“只查当前层”和“递归查找”，保留新会话首问的工具提示。识别到明确禁用工具、指定 pattern 或范围冲突时，省略可选 glob 示例。提示不代替权限控制；同名目录仍需核对父路径。
 - **用量与响应时间**：最近明细区分工具发起、回传作答和自动标题。标题可能单独计量，已经计入账号总量。缓存没有回报不等于零命中；ACP 首文本可能是工具协议，不等于最终回答出现时间。
-- **安装与回退**：要求 Node.js 24 或更高版本。官方 CLI 需单独安装和授权。升级前分别备份旧包和数据，确认宿主空闲后再操作。出现问题时恢复已核验的旧包，优先使用 0.8.2，不覆盖账号数据；0.7.0 和 0.7.2 不适合无损回退。
+- **安装与回退**：要求 Node.js ≥ 24、DSH ≥ 0.2.1-rc.2、官方 CLI ≥ 1.5.1。官方 CLI 需单独安装和授权。升级前分别备份旧包和数据，确认宿主空闲后再操作。出现问题时恢复已核验的旧包，优先使用 0.8.2，不覆盖账号数据；0.7.0 和 0.7.2 不适合无损回退。
 
 ### Notes for English readers
 
 - Foreground turns take priority over spare sessions. Compatible sessions restore their context; other sessions fall back to a lighter reminder or a fresh start. Unused warm sessions expire.
 - File search guidance distinguishes direct children from recursive matches. Recognized tool opt-outs, conflicting scopes and explicit patterns suppress optional examples, not tool permissions.
 - Usage details separate tool requests, results and automatic titles. Title usage is already included in totals. Missing cache data is not a miss. ACP first text may be protocol output.
-- Requires Node.js 24+ and separate official CLI authorization. Back up the previous package and data separately. Prefer a verified 0.8.2 package for rollback without replacing account data.
+- Requires Node.js 24+, DSH 0.2.1-rc.2+ and separate authorization for the official CLI 1.5.1+. Back up the previous package and data separately. Prefer a verified 0.8.2 package for rollback without replacing account data.
+
+本机 CLI 可能把消息、图片和工具结果发送给远程模型服务；会话复用不保证缓存命中。 / The local CLI may send messages, images and tool results to a remote model service. Session reuse does not guarantee cache hits.
 
 本版沿用 RC.8 的运行文件，仅更新发行材料和验收工具。Windows 现有账号的验证不代表首次授权或所有平台的桌面验证。 / Runtime files match RC.8. Existing-account testing on Windows does not certify a clean install or desktop behavior on other platforms.
 

@@ -11,6 +11,42 @@ const root = resolve(import.meta.dirname, '..');
 const read = file => readFileSync(resolve(root, file), 'utf8').replaceAll('\r\n', '\n');
 const paths = JSON.parse(read('scripts/release-source.json'));
 const tracked = [...paths, '.agents/rules/project-context.md'];
+
+test('stable release notes contain only the exact current changelog section', async () => {
+  const { releaseNotes } = await import('../scripts/release-inputs.mjs');
+  const v = '1.2.3';
+  const section = '## 1.2.3 · Stable\n\n### 升级\n\n保留数据。';
+  const text = '# Changes\n\n' + section + '\n\n## 1.2.3-rc.8 · Older\n\nNot for release.';
+  assert.equal(releaseNotes(text.replaceAll('\n', '\r\n'), v), section + '\n');
+  for (const invalid of [text.replace(v, v + '-rc.1'), '## 1.2.3 · Empty\n\n## Old\nbody',
+    text + '\n' + section, '## 1.2.30 · Other\nbody', '## Newer\nbody\n' + section]) {
+    assert.throws(() => releaseNotes(invalid, v));
+  }
+});
+
+test('stable publishing uses scoped OIDC and the reviewed release notes, never generated notes', () => {
+  const workflow = read('.github/workflows/release.yml');
+  const [checks, publish] = workflow.split('\n  publish:\n');
+  assert.doesNotMatch(checks + read('.github/workflows/test.yml'), /id-token: write|contents: write|npm publish/u);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|--generate-notes/u);
+  for (const required of ["github.event_name == 'workflow_dispatch'", "github.ref_type == 'tag'",
+    "needs.check.outputs.channel == 'stable'", 'inputs.confirm == github.ref_name',
+    'environment: production', 'id-token: write', '--notes-file RELEASE_NOTES.md', '--verify-tag']) {
+    assert(publish.includes(required), required);
+  }
+  const order = ['sha256sum --check --strict', 'test -s RELEASE_NOTES.md', 'npm publish ', 'gh release create '];
+  for (const [i, value] of order.entries()) {
+    assert(publish.indexOf(value) > (i ? publish.indexOf(order[i - 1]) : -1), value);
+  }
+});
+
+test('public descriptions distinguish the local CLI from remote processing', () => {
+  const zh = read('README.md');
+  assert.doesNotMatch(zh, /推理均由|高缓存命中|所有 DSH 模型均可调用/u);
+  assert.match(zh, /远程模型服务/u);
+  assert.match(read('README.en.md'), /remote model service/u);
+});
+
 test('portable sources and clean checkout have distinct evidence requirements', () => {
   checkFiles(root, paths);
   checkIndex(paths, tracked, false);

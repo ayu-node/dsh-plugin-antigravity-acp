@@ -2,13 +2,13 @@
 
 [中文](README.md) · [Changes](CHANGELOG.md) · [Notices](NOTICE.md) · [Report an issue](SUPPORT.md)
 
-This community plugin connects DeepSeek Harness (DSH) to the official Antigravity CLI for chat, images, session reuse and usage reporting. It is not a Google or DSH product.
+This community plugin connects DeepSeek Harness (DSH) to the official Antigravity CLI for chat, images, session reuse and usage reporting. It is not a Google or DSH product. The CLI runs locally, but messages, images, context and tool results may reach a remote model service. Session reuse does not guarantee a cache hit or faster replies.
 
 Version 0.9.3 prioritizes foreground turns and distinguishes direct-only searches from recursive matches. Recognized tool opt-outs suppress optional examples without changing permissions. Automatic title usage is included in account totals.
 
 ## Installation and first use
 
-Use an approved isolated environment. Requires Node.js >= 24. Windows with Node 24 was used for local checks. Earlier desktop evidence covers DSH Desktop 0.14.1 with an existing account, not a clean install of this package. macOS and Linux remain unverified.
+Use an approved isolated environment. Requires Node.js >= 24, DSH >= 0.2.1-rc.2 and the official CLI >= 1.5.1. Windows with Node 24 was used for local checks. Earlier desktop evidence covers DSH Desktop 0.14.1 with an existing account, not a clean install of this package. macOS and Linux remain unverified.
 
 1. Match the archive against SHA256SUMS.txt. Choose one format. The ZIP root contains package.json, cordis.patch.yml and lib; the TGZ has a package/ prefix. Marketplace and npm versions may differ. Verify the exact version before installing.
 2. Use only a local import mechanism explicitly supported by the test host, selecting the archive or package root as required. Stop if unavailable or conflicting. The existing provider ID is retained: never load both copies together.

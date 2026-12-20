@@ -32,6 +32,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - name: Require a reviewed main commit for stable tag verification
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor HEAD origin/main
       - run: npm run release:source
       - id: pack
         run: npm run release:check
@@ -72,6 +75,7 @@ jobs:
     concurrency: stable-release
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -80,7 +84,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
+      - name: Require npm with trusted publishing support
+        run: |
+          node -e "const [major, minor, patch] = process.argv[1].split('.').map(Number); if (!(major > 11 || major === 11 && (minor > 5 || minor === 5 && patch >= 1))) process.exit(1)" "$(npm --version)"
       - name: Recheck reviewed files
         working-directory: verified
         env:
@@ -94,15 +100,15 @@ jobs:
           test "$EXPECTED" = "$REVIEWED"
           test "$EXPECTED" = "$(sha256sum SHA256SUMS.txt | cut -d' ' -f1)"
           sha256sum --check --strict SHA256SUMS.txt
+          test -s RELEASE_NOTES.md
+          grep -Eq '^[0-9a-f]{64}  RELEASE_NOTES\.md$' SHA256SUMS.txt
           test -f "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz"
           test -f "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.zip"
       - name: Publish only the verified stable archive
         working-directory: verified
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "./dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts --access public --tag latest
+        run: npm publish "./dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org
       - name: Create a new release without replacing old assets
         working-directory: verified
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.zip" SHA256SUMS.txt payload.sha256
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.tgz" "dsh-plugin-antigravity-acp-${GITHUB_REF_NAME#v}.zip" SHA256SUMS.txt payload.sha256 RELEASE_NOTES.md

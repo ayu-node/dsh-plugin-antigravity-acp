@@ -4,6 +4,16 @@ import { join } from 'node:path';
 import { digest, runtime, docs, previews } from './release-policy.mjs';
 
 
+// Derive the reviewed release body from the same bytes as the packaged changelog.
+export function releaseNotes(changelog, version) {
+  const [, current, ...older] = changelog.replaceAll('\r\n', '\n').split(/^## /mu);
+  const prefix = version + ' ';
+  assert(current?.startsWith(prefix) && !older.some(section => section.startsWith(prefix)),
+    'expected exactly one current release section at the top');
+  assert(current.split('\n').slice(1).join('\n').trim(), 'empty release notes');
+  return '## ' + current.trimEnd() + '\n';
+}
+
 export function checkCopy(files, version, lane) {
   for (const file of ['README.md', 'README.en.md']) {
     assert(files[file].split('\n')[0].endsWith('(v' + version + ')'), 'outdated heading: ' + file);

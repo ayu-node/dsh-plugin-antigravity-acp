@@ -36,7 +36,7 @@ npm run release:acceptance
 |---|---|
 |源码|scripts/release-source.json 是可移植输入清单；另有一份 Git 跟踪的项目规则，不参与构建。release:source 要求清单完整、无额外跟踪文件、工作树干净。release:check 的 --snapshot 只查输入，不代表干净提交。禁止用扫描整个用户目录的方式自动补清单。|
 |隔离 npm|release:acceptance 只用刚验证的本地 TGZ，在临时中文空格路径禁用联网安装和生命周期脚本。逐文件、四个入口、合成双账号、卸载保留数据、重装读回。无需登录，不接受指定用户目录。|
-|可重复构建|使用相同 Node、npm、系统与源码在两个全新目录各执行 release:check。比对 TGZ、ZIP、payload.sha256 及 SHA256SUMS.txt。ZIP 固定时间、顺序与权限；不承诺不同压缩库的字节一致。|
+|可重复构建|使用相同 Node、npm、系统与源码在两个全新目录各执行 release:check。比对 TGZ、ZIP、payload.sha256、正式版 RELEASE_NOTES.md 及 SHA256SUMS.txt。ZIP 固定时间、顺序与权限；不承诺不同压缩库的字节一致。|
 |Windows + DSH|历史 0.14.1 使用已有账号不等于本版首次安装。另备空白环境，用宿主支持的导入方式；不支持则记录受阻，不能手工覆盖后算通过。|
 |macOS / Linux|CI 验证不等于桌面实测。逐个平台记录系统、架构、DSH、Node 和官方 CLI 版本；无证据不宣称已验证。|
 
@@ -46,6 +46,14 @@ npm run release:acceptance
 - [ ] 升级：正常退出前核对空闲和草稿；独立备份旧插件与测试数据；升级后核对偏好、用量、会话恢复、只读工具、合成图、取消和重试。
 - [ ] 回退：仅在隔离宿主中核对失败是否保留旧版；恢复旧包、写一条测试记录、再次升级。卸载保留数据后重装；如要求清空数据立即暂停。
 - [ ] 开源：核对 LICENSE、NOTICE、第三方许可证、双语说明及合成预览。不放入任何个人配置、归档日志和测试记录。
+
+## 发布保护与权限 / Publication gates
+
+1. 在仓库 Rulesets 为标签 `v*` 启用禁止更新和删除的规则。创建标签前确认默认分支已包含新版工作流，且该提交的三平台检查通过。旧工作流可能在推送标签时直接发布。
+2. 在 Environments 建立 `production`，只允许匹配 `v*` 的标签，要求仓库所有者人工审批；只有一名维护者时需允许本人审批。不要把环境名本身当作审批证明。仓库变量 `ENABLE_STABLE_RELEASE` 默认保持关闭或不设置。
+3. 在 npm 的 `dsh-plugin-antigravity-acp` 设置中选择 GitHub Actions Trusted Publisher，所有者 `ayu-node`，仓库 `dsh-plugin-antigravity-acp`，工作流文件名 `release.yml`，环境 `production`，仅授权 publish。由 GitHub 托管的发布作业使用 OIDC（npm ≥ 11.5.1）；不依赖长期 npm 令牌，不改变旧权限。保存后逐字段复核，未实际发布前不声称 OIDC 已端到端通过。
+4. 获准合并并创建标签后，在正式标签上手动运行，仅验收时两个输入均留空。下载 verified-package，检查 SHA256SUMS.txt 的摘要、全部文件及 RELEASE_NOTES.md。发布正文取自本次打包的 CHANGELOG 首节，不使用自动生成的 PR 摘要。不得沿用本地构建或其他标签的审批摘要。
+5. 另获发布批准才可开启仓库开关并按下方步骤发布；完成后关闭开关。核对 npm 与 GitHub 下载件的哈希后再另行处理市场索引。中途失败禁止直接重跑发布。
 
 ## 维护者核对
 

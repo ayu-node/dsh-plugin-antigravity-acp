@@ -1,5 +1,5 @@
 import { zipBytes } from './deterministic-zip.mjs';
-import { checkCopy, releaseInputs } from './release-inputs.mjs';
+import { checkCopy, releaseInputs, releaseNotes } from './release-inputs.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -70,7 +70,13 @@ try {
   verifyTree(expected, tree(join(temp, 'zip')));
   writeFileSync(join(artifacts, 'payload.sha256'), sums(expected));
   const hashes = {};
-  for (const file of [base + '.tgz', base + '.zip', 'payload.sha256']) {
+  const files = [base + '.tgz', base + '.zip', 'payload.sha256'];
+  if (lane === 'stable') {
+    const notes = releaseNotes(entries.get('CHANGELOG.md').toString('utf8'), pkg.version);
+    writeFileSync(join(artifacts, 'RELEASE_NOTES.md'), notes, { flag: 'wx' });
+    files.push('RELEASE_NOTES.md');
+  }
+  for (const file of files) {
     const path = join(artifacts, file);
     assert(statSync(path).size <= 1_000_000, 'size budget exceeded: ' + file);
     hashes[file] = digest(readFileSync(path));
