@@ -71,3 +71,25 @@ test('both workflows enforce checkout and install gates; approval binds exact ch
   assert.match(yaml, /test "\$EXPECTED" = "\$REVIEWED"/u);
   assert.match(yaml, /test "\$GITHUB_REF_NAME" = "v\$VERSION"/u);
 });
+
+test('stable distribution includes both reviewed previews, licenses and no development scripts', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const version = pkg.version.split('-')[0];
+  const stable = releaseInputs(root, { ...pkg, version, private: false }, 'stable');
+  const descriptor = JSON.parse(stable.get('package.json'));
+  assert.equal(descriptor.private, false);
+  assert.equal(descriptor.version, version);
+  assert(!Object.hasOwn(descriptor, 'scripts'));
+  assert.deepEqual([...stable.keys()].sort(), [...descriptor.files, 'package.json'].sort());
+  const previews = JSON.parse(stable.get('screenshots.json'));
+  assert.deepEqual(previews, ['assets/screenshot-settings.png', 'assets/screenshot-status-bar.png']);
+  for (const path of previews) {
+    assert(stable.get('README.md').includes('](' + path + ')'));
+    assert(stable.has(path));
+  }
+  for (const path of ['LICENSE', 'vendor/agy-fast/LICENSE']) {
+    assert.match(stable.get(path), /MIT License/u);
+    assert(stable.get('NOTICE.md').includes('](' + path + ')'));
+  }
+  assert(!descriptor.files.some(name => /^(?:scripts|tests|src|\.github)\//u.test(name)));
+});

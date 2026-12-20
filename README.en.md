@@ -1,6 +1,27 @@
-# Antigravity ACP · Local candidate (v0.9.3-rc.8)
+# Antigravity ACP (v0.9.3)
 
-**Private release candidate, not published.** RC.8 retains the first-turn fix and distinguishes recursive from direct-only searches. Recognized tool opt-outs and conflicting scopes suppress the optional glob example, not tool permissions. Use an isolated test environment and back up the old package and data separately. Marketplace installation does not install this build.
+[中文](README.md) · [Changes](CHANGELOG.md) · [Notices](NOTICE.md) · [Report an issue](SUPPORT.md)
+
+This community plugin connects DeepSeek Harness (DSH) to the official Antigravity CLI for chat, images, session reuse and usage reporting. It is not a Google or DSH product.
+
+Version 0.9.3 prioritizes foreground turns and distinguishes direct-only searches from recursive matches. Recognized tool opt-outs suppress optional examples without changing permissions. Automatic title usage is included in account totals.
+
+## Installation and first use
+
+Use an approved isolated environment. Requires Node.js >= 24. Windows with Node 24 was used for local checks. Earlier desktop evidence covers DSH Desktop 0.14.1 with an existing account, not a clean install of this package. macOS and Linux remain unverified.
+
+1. Match the archive against SHA256SUMS.txt. Choose one format. The ZIP root contains package.json, cordis.patch.yml and lib; the TGZ has a package/ prefix. Marketplace and npm versions may differ. Verify the exact version before installing.
+2. Use only a local import mechanism explicitly supported by the test host, selecting the archive or package root as required. Stop if unavailable or conflicting. The existing provider ID is retained: never load both copies together.
+3. In Settings → Antigravity ACP → Account, open the first-use checks. Verify host, Node, CLI, sign-in and models. Install the official CLI and authorize separately with consent. agy-fast is optional.
+4. Refresh models, then confirm model and thinking level in the composer. With approval, ask for “OK” and reopen to verify state. Chat and automatic titles may incur usage.
+
+## Upgrade, remove and roll back
+
+Upgrades from 0.7.0 and 0.7.2 are supported by the offline rehearsal. Rolling back to either and recording usage can discard the newer automatic failover preference. Prefer a verified 0.8.2 backup. Review settings without overwriting newer usage. The developer preflight checks package contents and an optional rollback target; it never changes DSH.
+
+Quit the idle test host after saving drafts. Back up the complete previous package and test data separately. Verify the replacement and use the host's supported upgrade path; never merge files. Recheck version, tool preferences, models and usage after restart. On failure, quit and restore the previous package, not account data. Remove only the test plugin, retaining data; stop if the host requires wiping data. Recheck preferences after reinstall. Real DSH lifecycle acceptance is pending.
+
+## Recovery and diagnostics
 
 Unused warm-up sessions expire after 10 minutes via the existing idle timer, with no automatic refill on expiry. The 15-minute idle policy for regular chats is unchanged.
 
@@ -14,28 +35,11 @@ A foreground follow-up arriving before eviction can reuse an exact live match af
 
 Foreground turns (including titles) defer spare session creation until 300 ms of idle time. In-flight requests remain intact. Initialization, authentication and background restore may overlap preparation. Write submission, first update, first event and first text are offsets from prompt start, not additive costs or server-only latency.
 
-[中文](README.md) · [Changes](CHANGELOG.md) · [Notices](NOTICE.md) · [Report an issue](SUPPORT.md)
-
-A private community build connecting DSH to the official agy acp CLI for chat, images, session reuse and usage reporting. This private candidate is maintained in ayu-node/dsh-plugin-antigravity-acp. It is not a Google or DSH product. On capable clients, session/resume replays the exact original system append once when the binding matches. Legacy sessions and mismatches retain the lightweight tool and glob reminder. Restored connections get a 15-minute idle window from successful pre-resume without changing history recency. Ordinary turns do not resend either. Diagnostics separate direct, joined, fallback and already-ready recovery. At most one idle partner may be resumed per connection. The usual 10-minute window extends to 30 minutes for verified histories previously used within two minutes of each other. This may incur CLI work, not extra model prompts. Replay bytes are not token counts. No model cost reduction is claimed.
-
-## Trial setup
-
-Use an approved isolated environment. Requires Node.js >= 24. Windows with Node 24 was used for local checks. Earlier desktop evidence covers DSH Desktop 0.14.1 with an existing account, not a clean install of this package. macOS and Linux remain unverified.
-
-1. Match the archive against SHA256SUMS.txt. Choose one format. The ZIP root contains package.json, cordis.patch.yml and lib; the TGZ has a package/ prefix. Do not substitute a marketplace or public npm package.
-2. Use only a local import mechanism explicitly supported by the test host, selecting the archive or package root as required. Stop if unavailable or conflicting. The existing provider ID is retained: never load both copies together.
-3. In Settings → Antigravity ACP → Account, open the first-use checks. Verify host, Node, CLI, sign-in and models. Install the official CLI and authorize separately with consent. agy-fast is optional.
-4. Refresh models, then confirm model and thinking level in the composer. With approval, ask for “OK” and reopen to verify state. Chat and automatic titles may incur usage.
-
-## Upgrade, remove and roll back
-
-Upgrades from 0.7.0 and 0.7.2 are supported by the offline rehearsal. Rolling back to either and recording usage can discard the newer automatic failover preference. Prefer a verified 0.8.2 backup. Review settings without overwriting newer usage. The developer preflight checks package contents and an optional rollback target; it never changes DSH.
-
-Quit the idle test host after saving drafts. Back up the complete previous package and test data separately. Verify the replacement and use the host's supported upgrade path; never merge files. Recheck version, tool preferences, models and usage after restart. On failure, quit and restore the previous package, not account data. Remove only the test plugin, retaining data; stop if the host requires wiping data. Recheck preferences after reinstall. Real DSH lifecycle acceptance is pending.
+On capable clients, session/resume replays the exact original system append once when the binding matches. Legacy sessions and mismatches retain the lightweight tool and glob reminder. Restored connections get a 15-minute idle window from successful pre-resume without changing history recency. Ordinary turns do not resend either. Diagnostics separate direct, joined, fallback and already-ready recovery. At most one idle partner may be resumed per connection. The usual 10-minute window extends to 30 minutes for verified histories previously used within two minutes of each other. This may incur CLI work, not extra model prompts. Replay bytes are not token counts. No model cost reduction is claimed.
 
 ## Offline checks for maintainers
 
-Use Node 24 and a clean checkout with full history. Run `npm run release:source`, `npm run release:check`, `npm run release:upgrade` and `npm run release:acceptance` in order. The last step installs the local TGZ offline, removes it and reinstalls it with a synthetic profile. This is not a DSH lifecycle test. Repository previews use synthetic data rendered by the plugin components; private archives omit them.
+Use Node 24 and a clean checkout with full history. Run `npm run release:source`, `npm run release:check`, `npm run release:upgrade` and `npm run release:acceptance` in order. The last step installs the local TGZ offline, removes it and reinstalls it with a synthetic profile. This is not a DSH lifecycle test. Repository previews use synthetic data rendered by the plugin components; stable archives include these previews.
 
 ## FAQ and privacy
 
