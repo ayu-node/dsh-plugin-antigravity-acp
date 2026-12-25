@@ -151,7 +151,6 @@ function contextDetails(context, phase) {
     }
   }
   if (context.liveReturn === 1) parts.push("闲置直连");
-  if (context.capacityResume === 1) parts.push("容量回访");
   if (context.resumeMs >= 10000) parts.push("恢复等待较长");
   if (context.firstTextMs >= 10000) parts.push("等待首文本较长");
   const warm = {
@@ -177,7 +176,6 @@ function contextDetails(context, phase) {
     if (context[key]) parts.push(label + " " + n(context[key]) + " B");
   }
   for (const [label, start, end] of [
-    ["提交至首事件", 0, context.firstEventMs],
     ["首事件至首文本", context.firstEventMs, context.firstTextMs],
     ["首文本至完成", context.firstTextMs, context.promptMs],
   ]) {
@@ -193,7 +191,7 @@ function contextDetails(context, phase) {
 // 汇总沿用已有账号窗口，不追加轮询或采样存储。小样本分位数取最近秩。
 function performanceSummary(rows) {
   const valid = x => Number.isSafeInteger(x) && x >= 0;
-  const times = [], startup = [], waiting = [], ready = [], direct = [], capacity = [];
+  const times = [], startup = [], waiting = [], ready = [];
   const phases = { answer: [], select: [], result: [], chain: [] };
   let misses = 0, known = 0, appended = 0, fallback = 0;
   for (const row of rows.slice(0, 8)) {
@@ -214,9 +212,7 @@ function performanceSummary(rows) {
     times.push(elapsed);
     if (Object.hasOwn(phases, row.phase)) phases[row.phase].push(elapsed);
     if (valid(c.initMs)) startup.push(elapsed);
-    if (c.capacityResume === 1) capacity.push(elapsed);
-    else if (c.sessionSource === "resume" && valid(c.resumeDirectMs)) direct.push(elapsed);
-    else if (c.sessionSource === "restored") ready.push(elapsed);
+    if (c.sessionSource === "restored") ready.push(elapsed);
     else if (c.sessionSource === "resume" && valid(c.resumeJoinMs) && !valid(c.resumeDirectMs)) waiting.push(elapsed);
   }
   const parts = [];
@@ -224,7 +220,7 @@ function performanceSummary(rows) {
     times.sort((a, b) => a - b);
     const pct = p => formatExactNumber(times[Math.ceil(times.length * p) - 1]) + " ms";
     parts.push("准备＋首文本 " + times.length + " 次", "P50 " + pct(0.5), "P95 " + pct(0.95));
-    const cohorts = [["连接首问", startup], ["等待预恢复", waiting], ["已预恢复", ready], ["前台恢复", direct], ["容量回访", capacity]];
+    const cohorts = [["连接首问", startup], ["等待预恢复", waiting], ["已预恢复", ready]];
     for (const [key, group] of Object.entries(phases)) cohorts.push([phaseNames[key], group]);
     for (const [label, group] of cohorts) {
       if (!group.length) continue;
@@ -566,10 +562,7 @@ function AntigravityQuotaPill(props) {
   };
   const total = info.usage?.total || { requests: 0, totalTokens: 0 };
   const tierShort = info.authVerificationPending ? "验证中" : shortTierLabel(info.tierName);
-  const sample = info.usage?.todayCache;
-  const todayCacheHit = sample?.requests > 0 ? computeCacheHitRate(sample) : null;
-  const rateLabel = todayCacheHit === null ? "暂无数据"
-    : todayCacheHit + "%" + (sample.requests < today.requests ? "（有效 " + sample.requests + "/" + today.requests + "）" : "");
+  const todayCacheHit = computeCacheHitRate(today);
   const quotaRows = Array.isArray(quotaData?.rows) ? quotaData.rows : [];
   const pillGroup = activeGroup || "gemini";
   const pillRows = quotaRows.filter((r) => r.group === pillGroup);
@@ -816,7 +809,7 @@ function AntigravityQuotaPill(props) {
         h("span", { style: styles.muted }, `今日用量 (${info.usage?.todayDate || ""})`),
         h("strong", null, `${formatExactNumber(today.totalTokens)} tok`),
         h("span", { style: styles.muted }, "今日请求 / 缓存命中"),
-        h("span", null, `${today.requests} 次 · ${rateLabel}`),
+        h("span", null, `${today.requests} 次${todayCacheHit !== null ? ` · ${todayCacheHit}%` : ""}`),
         h("span", { style: styles.muted }, "今日未缓存输入"),
         h("span", null, formatExactNumber(today.inputTokens)),
         h("span", { style: styles.muted }, "今日缓存读取"),

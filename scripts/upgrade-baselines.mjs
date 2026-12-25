@@ -93,16 +93,7 @@ export function stagePrevious(active, folder) {
   const origin = previousVersion(info);
   writeFileSync(join(active, 'package.json'), info, { flag: 'wx' });
   // Pin the historical runtime separately from this release.
-  const frozen = {
-    ...runtime,
-    // Preserve the 0.9.3 runtime shared by older archives before per-version overrides.
-    'lib/accounts.js': 'f082776003e4530144e58f65aa33539406bd6d2944cb661809df45651594a6aa',
-    'lib/acp-client.js': '1fb31628c56d2339dc901edcc8b2e2095aad967efd7fba32405f36f4fcfafb5f',
-    'lib/client.js': '94021ede0a2fb97b5970569ffa8cc5e362eba05c856df2c09874d23d64a3275d',
-    'lib/index.js': '8b17f9c97d8dfdf562dfb596505d30f30891eb08cbc5e769c0ab7f5fea2c956a',
-    'lib/llm-adapter.js': '2dfc367f9c77b53738f39e87dba090ab359c3ee3027e340b60695b7d9e1ba222',
-    'lib/tool-bridge.js': '9439cb0bd588563f0df24e8b2066ce88b168d6bf290465f221f49acf2b3225c0',
-  };
+  const frozen = { ...runtime };
   if (origin === '0.9.3-rc.8') {
     frozen['lib/llm-adapter.js'] = '2dfc367f9c77b53738f39e87dba090ab359c3ee3027e340b60695b7d9e1ba222';
   } else if (origin === '0.9.3-rc.7') {
