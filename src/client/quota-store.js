@@ -208,9 +208,10 @@ function quotaToneColor(remaining) {
 
 function formatQuotaReset(row) {
   if (row?.disabled) return "当前周期暂不可用（已达上级限额）";
-  if (!row || row.resetPending) return "未开始计时";
+  if (!row || !String(row.resetAt || "").trim()) return "重置时间待回报";
   const ms = Date.parse(row.resetAt);
-  if (!Number.isFinite(ms) || ms <= 0) return "未开始计时";
+  if (!Number.isFinite(ms)) return "重置时间待回报";
+  if (row.resetPending || ms <= 0) return "未开始计时";
   return `${new Date(ms).toLocaleString()} 重置`;
 }
 

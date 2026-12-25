@@ -9,6 +9,7 @@ export const baselineVersions = Object.freeze({
   '0.7.2': 'd13832da1bb8fc8ca7f6db6437b1b22abebc1f85',
   '0.8.0': '7df1a74ee39df3f923feca594306681b55d81019',
   '0.8.1': 'dd2bb4b89f7c718efe24c4bc7a0cc3c55d18ac8b',
+  '0.9.3': 'bcb1336296fad7bdef9ebf5c6671abfc47878ab0',
   '0.8.2': 'cfc90e7889974442948263fb44f650092255712e',
 });
 

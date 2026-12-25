@@ -1,4 +1,6 @@
-# Antigravity ACP (v0.9.3)
+# Antigravity ACP (v0.9.4-beta.7)
+
+> Local beta; 0.9.3 remains the public release. On a resume-capable CLI, switching beyond four warm sessions can retain up to eight RAM-only recovery entries for one hour (512 KiB serialized total). Restoring an entry still takes time and does not guarantee a cache hit. Today’s cache hit rate is input-weighted across valid readings only. Legacy and unreported samples are not counted as zero.
 
 [中文](README.md) · [Changes](CHANGELOG.md) · [Notices](NOTICE.md) · [Report an issue](SUPPORT.md)
 

@@ -1,4 +1,6 @@
-# dsh-plugin-antigravity-acp (v0.9.3)
+# dsh-plugin-antigravity-acp (v0.9.4-beta.7)
+
+> 本地测试版，正式版仍为 0.9.3。支持恢复的 CLI 在轮换超过 4 个会话时，可额外保留最多 8 条仅内存的恢复索引（最多 1 小时、序列化合计不超过 512 KiB），不增加常驻会话上限。容量回访仍可能等待 CLI 或发生缓存未命中。今日缓存命中率只统计有有效读数的请求，按输入量加权；旧版记录和未回报不当作零命中。
 
 [English](README.en.md) · [变更记录](CHANGELOG.md) · [第三方说明](NOTICE.md) · [问题反馈](SUPPORT.md)
 

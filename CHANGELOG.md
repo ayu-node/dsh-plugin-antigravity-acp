@@ -1,5 +1,47 @@
 # 变更记录 / Changes
 
+## 0.9.4-beta.7 · 安装终态确认与容量回访修复 / Local beta
+
+- 修复长 POST 响应断线时过早停止安装进度确认；按同一操作有界确认终态，区分安装结果未知与后端明确失败。
+- 重启要求独立于单次安装结果保留；成功安装后的失败重试、取消和面板重开不再清掉尚未履行的重启提醒。
+- 修复 CLI 回报默认思考强度而宿主未显式设置时的容量回访匹配；保留真实档位、模型及目录变化的隔离。
+- Reconcile uncertain installation responses, retain pending restart reminders across retries, and restore capacity sessions with the observed default effort.
+
+## 0.9.4-beta.6 · CLI 安装进度与新版额度兼容 / Local beta
+
+- 安装按钮实时展示实际下载字节与阶段；未知总大小、校验和替换使用不确定进度，整体完成后才显示 100%。
+- 完成后提示重启 DSH；重开设置面板恢复提醒，避免把 GET 已确认的成功误报成长 POST 传输失败；不自动重启。
+- 兼容 CLI 1.6.4 的空重置时间额度行，保留百分比并显示“重置时间待回报”；保持四行四列、分组、范围与非空时间校验。
+- Real CLI installation progress, persistent restart reminders and CLI 1.6.4 quota parsing compatibility.
+
+## 0.9.4-beta.5 · CLI 原位更新与连接切换 / Local beta
+
+- CLI 下载总时限延长至 600 秒，界面安装请求延长至 660 秒；保留官方清单、大小限制、SHA-512 校验和取消。
+- 更新当前所选 CLI 的原路径；首次安装使用插件自有 bin/。Windows 同 SHA-512 文件免重复下载。
+- 替换前统一等待旧登录和 ACP 进程退出；更新路径并失效缓存后才放行新连接。同版校验也关闭旧连接，后续连接使用所选 CLI。
+- Windows 关闭旧进程达到等待上限时，先执行强制终止兜底再放行替换。
+- In-place CLI updates, aligned download deadlines and connection switching after verified installation.
+
+## 0.9.4-beta.3 · 多会话轮换与递归检索 / Local beta
+
+- 保留四个热会话上限。支持恢复时，容量回收后短期保留有限的内存索引，仅对匹配的续问恢复，不增加后台唤醒。
+- 收窄只读限制语中顿号的歧义判断，强调单次递归覆盖本层与子层；不改工具执行。
+- 用量明细区分容量回访、前台恢复与请求首事件等待；不改变用量计算。
+- Bounded in-memory capacity recovery, clearer recursive glob guidance and separate timing cohorts. No new runtime dependencies.
+
+## 0.9.4-beta.2 · 续问时间上下文兼容 / Local beta
+
+- 当匹配的增量仅包含明确标记的用户请求和一条独立时间消息时，按该请求判断是否提供 glob 参数提示。保留原消息、禁用工具指令及首问边界。
+- 补充分段耗时和时间消息回归测试，不改变预热、缓存恢复、工具执行或用量统计。
+- Recognize an explicit user request followed by a standalone host clock in a matched delta. Keep the original prompt and tool opt-outs; no scheduling or cache changes.
+
+## 0.9.4-beta.1 · 历史工具结果、检索提示和今日缓存统计 / Local beta
+
+- 历史重建保留已封装的工具结果、调用 ID 和错误标记，避免重复转义挤占文本限额。
+- 补充非递归和禁用工具的中英文表达；范围冲突时省略可选示例，不改变工具权限。
+- 今日读命中按有效样本的输入量加权。未回报和升级前缺少覆盖信息的记录不作为零命中；请求和 Token 总量照常累计。
+- Preserve structured tool results on rebuild, respect shallow searches and tool opt-outs, and distinguish missing daily cache readings from explicit zeros.
+
 ## 0.9.3 · 会话恢复、文件检索与用量明细 / Session recovery, file search and usage
 
 ### 从 0.8.2 升级
