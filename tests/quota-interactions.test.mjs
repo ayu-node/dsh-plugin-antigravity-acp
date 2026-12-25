@@ -62,7 +62,7 @@ async function mount(height = 800, top = height - 46, fast, setup = {}) {
     };
     if (route === 'usage/reset') tokens[id] = 0;
     const count = { requests: tokens[id] ? 1 : 0, totalTokens: tokens[id] };
-    const usage = { today: count, total: count };
+    const usage = api.usage ?? { today: count, total: count };
     const accounts = ['A', 'B'].map(key => ({ id: key, label: 'Demo-' + key }));
     const base = { quota, quotaRefreshing: false, usage, agyFast: api.fast };
     let data;
@@ -73,6 +73,9 @@ async function mount(height = 800, top = height - 46, fast, setup = {}) {
         accounts: accounts.map(a => ({ ...a, isActive: a.id === id, authenticated: true })) };
     } else if (route === 'accounts/switch' || route === 'status' || route === 'refresh') {
       data = { ...base, activeAccountId: id, accounts, auth: { authenticated: true }, cli: { available: true, compatible: true }, runtime: { nodeVersion: '24.18.0' }, models: [], ...api.setup };
+    } else if (route === 'cli/install/progress') {
+      assert.equal(options.method, 'GET', '恢复提醒只读已有进度，不触发安装或 CLI 查询');
+      data = { ok: true, progress: { phase: 'idle', running: false } };
     } else if (route.startsWith('quota')) data = { quota, accountId: id };
     else if (route === 'usage/reset') data = api.legacy ? { ok: true } : { ok: true, usage };
     else throw Error('unexpected route: ' + route);
@@ -429,7 +432,8 @@ for (const [name, data, message] of [
     await ui.click(data.models ? '模型 (1)' : '模型', ui.panel);
     assert.equal(guide(ui), before);
     if (name === '空目录') assert.doesNotMatch(text(ui.panel()), /请先.*登录/);
-    assert.ok(ui.requests.every(r => ['status','usage','quota'].includes(r)));
+    assert.ok(ui.requests.every(r => ['status','usage','quota','cli/install/progress'].includes(r)));
+    assert.equal(ui.requests.filter(r => r === 'cli/install/progress').length, 1, '挂载仅恢复一次重启提醒');
   });
 }
 test('刷新模型：空目录不误报更新，手动重试后就绪；可选加速不阻断', async () => {
@@ -672,4 +676,36 @@ test('RC2: initial successful conversations only; no backfill past eight rows', 
   const view = text(ui.dock());
   assert.match(view, /缓存零命中 1\/2/);
   assert.match(view, /首文本 2 次/);
+});
+
+test('094b1: daily cache rate is weighted by reported inputs; unknown differs from zero', async () => {
+  const ui = await mount();
+  const today = {requests:2, inputTokens:200, cacheReadTokens:900, totalTokens:1120};
+  for (const [todayCache, expected] of [
+    [undefined, '暂无数据'],
+    [{requests:0}, '暂无数据'],
+    [{requests:1, inputTokens:100, cacheReadTokens:900}, '90%（有效 1/2）'],
+    [{requests:2, inputTokens:200, cacheReadTokens:900}, '82%'],
+    [{requests:2, inputTokens:100, cacheReadTokens:0}, '0%'],
+    [{requests:2, inputTokens:100, cacheReadTokens:700, cacheWriteTokens:200}, '70%'],
+    [{requests:2, inputTokens:0, cacheReadTokens:0}, '暂无数据'],
+  ]) {
+    ui.usage = {today, todayCache, total:today};
+    await ui.click('刷新');
+    const display = text(ui.dock());
+    assert.ok(display.includes('今日请求 / 缓存命中2 次 · '+expected), expected);
+  }
+});
+
+test('094b3: separate capacity recovery, request wait and event-to-text without double counting',async()=>{
+  const ui=await mount();
+  ui.details={inputTokens:20,outputTokens:1,context:{mode:'delta',textBytes:30,
+    sessionSource:'resume',capacityResume:1,resumeMs:5000,resumeRpcMs:4999,
+    firstUpdateMs:1,firstEventMs:6200,firstTextMs:7900,promptMs:8100}};
+  await ui.click('刷新');
+  const v=text(ui.dock());
+  assert.match(v,/容量回访/);
+  assert.match(v,/提交至首事件 6,200 ms/);
+  assert.match(v,/首事件至首文本 1,700 ms/);
+  assert.match(v,/首文本至完成 200 ms/);
 });

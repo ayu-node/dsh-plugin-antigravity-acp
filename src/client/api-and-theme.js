@@ -1,7 +1,7 @@
 async function callApi(path, method = "GET", bodyObj, options = {}) {
   const defaultTimeout =
     typeof path === "string" && path.includes("/cli/install")
-      ? 150000
+      ? 660000
       : typeof path === "string" && path.includes("/quota")
         ? 45000
         : 35000;
