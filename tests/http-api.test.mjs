@@ -53,7 +53,7 @@ test('buildStatusSnapshot 正确汇总 CLI、登录与模型列表状态', async
   }
 });
 
-test('registerAntigravityHttpApi 注册全部 17 个设置页、多账号、CLI 安装、agy-fast、自动切号、用量与剩余额度端点', () => {
+test('registerAntigravityHttpApi 注册全部 18 个设置页、多账号、CLI 安装、agy-fast、自动切号、用量与剩余额度端点', () => {
   const routes = [];
   const ctx = {
     connection: {
@@ -82,6 +82,7 @@ test('registerAntigravityHttpApi 注册全部 17 个设置页、多账号、CLI 
       '/api/antigravity-acp/accounts/switch',
       '/api/antigravity-acp/accounts/remove',
       '/api/antigravity-acp/cli/install',
+      '/api/antigravity-acp/cli/install/progress',
       '/api/antigravity-acp/agy-fast/toggle',
       '/api/antigravity-acp/failover/toggle',
       '/api/antigravity-acp/usage',
@@ -1001,4 +1002,35 @@ test('设置明细按当前账号取最近八笔', async () => {
     skipModelProbe: true, accountStore: { list: () => ({ activeAccountId: 'active', accounts: [] }) },
   });
   assert.deepEqual(snap.recentUsage.map(row => row.turn), [12,11,10,9,8,7,6,5]);
+});
+
+test('094b1: today cache covers only known samples, survives reload, reset and rollover', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'cache-day-'));
+  const open = () => new AntigravityAccountStore({baseDir: tmp, defaultProfileDir: join(tmp,'profile')});
+  const today = new Date(), tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  let store = open();
+  try {
+    const row = {inputTokens:100, outputTokens:10};
+    store.recordUsage({...row, cacheReadTokens:900}, undefined, today);
+    store.recordUsage(row, undefined, today, false);
+    let s = store.getUsage(undefined, today);
+    assert.equal(s.today.totalTokens, 1120);
+    assert.deepEqual(s.todayCache, {requests:1, inputTokens:100, cacheReadTokens:900, cacheWriteTokens:0});
+    store.dispose();
+    store = open();
+    assert.deepEqual(store.getUsage(undefined, today).todayCache, s.todayCache);
+    s = store.recordUsage(row, undefined, today, true);
+    assert.deepEqual(s.todayCache, {requests:2, inputTokens:200, cacheReadTokens:900, cacheWriteTokens:0});
+    assert.equal(s.today.requests, 3);
+    assert.equal(store.getUsage(undefined, tomorrow).todayCache.requests, 0);
+    delete store.getActive().usage.todayCache;
+    assert.equal(store.getUsage(undefined, today).todayCache.requests, 0);
+    s = store.recordUsage({...row, cacheWriteTokens:50, cacheReadTokens:0}, undefined, today);
+    assert.equal(s.today.requests, 4);
+    assert.equal(s.todayCache.requests, 1);
+    assert.equal(s.todayCache.cacheWriteTokens, 50);
+    store.resetUsage(undefined, today);
+    assert.equal(store.getUsage(undefined, today).todayCache.requests, 0);
+  } finally { store.dispose(); rmSync(tmp, {recursive:true, force:true}); }
 });

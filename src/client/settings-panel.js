@@ -65,6 +65,139 @@ function selectionLabel(selection, models) {
   return "当前模型：" + (model.name || model.id) + " · 思考等级：" + effort;
 }
 
+const CLI_INSTALL_PHASES = {
+  idle: "等待安装", manifest: "正在获取官方安装清单…", checking: "正在检查 CLI 版本…",
+  downloading: "正在下载官方 CLI…", verifying: "正在校验下载文件…", extracting: "正在解压官方 CLI…",
+  stopping: "正在停止现有 CLI 连接…", replacing: "正在替换官方 CLI…", finalizing: "正在完成安装…",
+  completed: "官方 CLI 安装完成", failed: "官方 CLI 安装失败", cancelled: "官方 CLI 安装已取消",
+  unknown: "官方 CLI 安装结果待确认",
+};
+
+function normalizeCliInstallProgress(value = {}) {
+  const phase = Object.hasOwn(CLI_INSTALL_PHASES, value.phase) ? value.phase : "idle";
+  const completed = phase === "completed" && value.running === false;
+  const totalBytes = Number.isFinite(value.totalBytes) && value.totalBytes > 0 ? value.totalBytes : null;
+  return {
+    ...value, phase, running: value.running === true,
+    operationId: typeof value.operationId === "string" ? value.operationId : "",
+    downloadedBytes: Number.isFinite(value.downloadedBytes) ? Math.max(0, value.downloadedBytes) : 0,
+    totalBytes,
+    // 传输完毕仍有校验和替换；只有整个安装完成才显示 100%。
+    percent: completed ? 100 : phase === "downloading" && totalBytes !== null && Number.isFinite(value.percent)
+      ? Math.max(0, Math.min(99.9, value.percent)) : null,
+    restartRequired: value.restartRequired === true,
+    error: typeof value.error === "string" ? value.error : "",
+  };
+}
+
+function restoreCliInstallReminder(current, data) {
+  const progress = normalizeCliInstallProgress(data?.progress || {});
+  if (current) return progress.restartRequired && !current.restartRequired ? { ...current, restartRequired: true } : current;
+  return progress.restartRequired ? progress : null;
+}
+
+function cliInstallProgressView(value) {
+  const progress = normalizeCliInstallProgress(value);
+  const percentText = progress.percent === null ? "" : `${Math.floor(progress.percent * 10) / 10}%`;
+  const bytes = n => `${Math.trunc(n).toLocaleString("zh-CN")} B`;
+  const detail = progress.phase === "downloading"
+    ? `${bytes(progress.downloadedBytes)} / ${progress.totalBytes === null ? "总大小未知" : bytes(progress.totalBytes)}${percentText ? ` · 下载 ${percentText}` : " · 下载进度待确认"}`
+    : progress.phase === "completed" ? "100%" : "";
+  return { ...progress, label: CLI_INSTALL_PHASES[progress.phase], detail, percentText };
+}
+
+// 仅管理本次安装的进度，不写账号、额度或 runAction 的忙碌状态。
+function createCliInstallTracker({ api, onProgress, onConnection, previousOperationId = "", previousRestartRequired = false, now = Date.now,
+  schedule = setTimeout, unschedule = clearTimeout }) {
+  const startedAt = now();
+  let active = true, timer = null, controller = null, operationId = "", latest = null;
+  let confirmationTimer = null, resolveConfirmation = null, confirmation = null;
+  const stop = (completed = false) => {
+    active = false;
+    if (timer !== null) unschedule(timer);
+    if (confirmationTimer !== null) unschedule(confirmationTimer);
+    timer = confirmationTimer = null;
+    controller?.abort();
+    controller = null;
+    const resolve = resolveConfirmation;
+    resolveConfirmation = null;
+    resolve?.(completed);
+  };
+  const isTerminal = p => ["completed", "failed", "cancelled"].includes(p?.phase) && !p.running;
+  const accept = (value, authoritative = false) => {
+    if (!active || !value || typeof value.operationId !== "string" || !value.operationId) return false;
+    if (operationId && operationId !== value.operationId) return false;
+    if (!operationId && !authoritative && (value.operationId === previousOperationId ||
+      !Number.isFinite(Date.parse(value.startedAt)) || Date.parse(value.startedAt) < startedAt)) return false;
+    const progress = normalizeCliInstallProgress({ ...value,
+      restartRequired: value.restartRequired === true || latest?.restartRequired === true || previousRestartRequired });
+    if (latest && !authoritative && (isTerminal(latest) && !isTerminal(progress) ||
+      Date.parse(progress.updatedAt) < Date.parse(latest.updatedAt))) return false;
+    operationId = progress.operationId;
+    latest = progress;
+    onProgress(progress);
+    if (resolveConfirmation && isTerminal(progress)) stop(progress.phase === "completed");
+    return true;
+  };
+  const poll = async () => {
+    timer = null;
+    if (!active) return;
+    controller = typeof AbortController === "function" ? new AbortController() : null;
+    try {
+      const data = await api("/api/antigravity-acp/cli/install/progress", "GET", undefined,
+        { signal: controller?.signal, timeoutMs: 5000 });
+      if (!active) return;
+      onConnection(resolveConfirmation ? "安装结果正在确认，将继续查询服务端终态。" : "");
+      accept(data?.progress);
+    } catch (err) {
+      if (active) onConnection(`进度连接暂时中断：${err?.message || String(err)}。安装请求仍在等待，将自动重试查询。`);
+    } finally {
+      controller = null;
+      // 响应完成后再安排下一次，慢请求也始终只有一个在途轮询。
+      if (active) timer = schedule(() => { void poll(); }, 650);
+    }
+  };
+  onConnection("");
+  onProgress(normalizeCliInstallProgress({ phase: "manifest", running: true, restartRequired: previousRestartRequired,
+    startedAt: new Date(startedAt).toISOString() }));
+  timer = schedule(() => { void poll(); }, 650);
+  return {
+    acceptPost(data) {
+      if (!data?.progress?.operationId) throw new Error("安装接口未返回进度，请刷新状态确认。");
+      if (!accept(data.progress, true)) return false;
+      if (latest.phase !== "completed" || latest.running) throw new Error(latest.error || "安装请求未完成，请刷新状态确认。");
+      return true;
+    },
+    fail(err) {
+      if (!active) return false;
+      // GET 已确认的完成状态优先于长 POST 的传输错误，保留重启提醒。
+      if (latest?.phase === "completed" && !latest.running) return true;
+      if (isTerminal(latest)) return false;
+      if (err?.name === "AbortError") {
+        latest = normalizeCliInstallProgress({ ...latest, phase: "cancelled", running: false,
+          error: err.message || String(err), restartRequired: latest?.restartRequired || previousRestartRequired });
+        onProgress(latest);
+        stop();
+        return false;
+      }
+      // POST 仅能证明通信结果；由同一 operationId 的 GET 确认真正终态。
+      if (confirmation) return confirmation;
+      onConnection(`安装响应连接中断：${err?.message || String(err)}。安装结果正在确认，将继续查询服务端终态。`);
+      confirmation = new Promise((resolve) => { resolveConfirmation = resolve; });
+      confirmationTimer = schedule(() => {
+        latest = normalizeCliInstallProgress({ ...latest, phase: "unknown", running: false,
+          restartRequired: latest?.restartRequired || previousRestartRequired,
+          error: "安装结果尚未确认，已停止自动查询。请关闭并重开设置页查看完成提醒，勿重复安装。" });
+        onProgress(latest);
+        stop();
+      }, 30000);
+      return confirmation;
+    },
+    getError() { return latest?.error; },
+    stop,
+  };
+}
+
 function AntigravitySettingsPanel({ useProjection } = {}) {
   const selection = typeof useProjection === "function" ? useProjection("modelSelection") : undefined;
   const [tab, setTab] = React.useState("account");
@@ -80,6 +213,9 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
   const [quotaError, setQuotaError] = React.useState("");
   const [refreshAllProgress, setRefreshAllProgress] = React.useState(null);
   const [statusFailed, setStatusFailed] = React.useState(false);
+  const [cliInstallProgress, setCliInstallProgress] = React.useState(null);
+  const [cliInstallConnection, setCliInstallConnection] = React.useState("");
+  const cliInstallTrackerRef = React.useRef(null);
   const panelMountedRef = React.useRef(true);
   const panelAbortRef = React.useRef(null);
   const panelSwrTimerRef = React.useRef(null);
@@ -118,8 +254,17 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
     };
     quotaStore.usageResetListeners.add(onUsageReset);
     sharedQuotaListeners.add(onSharedQuota);
+    // 服务端保留至 DSH 重启；重开面板恢复提醒，迟到结果不得覆盖本轮安装。
+    const progressSignal = panelAbortRef.current?.signal;
+    void callApi("/api/antigravity-acp/cli/install/progress", "GET", undefined,
+      { signal: progressSignal, timeoutMs: 5000 }).then((data) => {
+      if (!panelMountedRef.current || progressSignal?.aborted) return;
+      setCliInstallProgress((current) => restoreCliInstallReminder(current, data));
+    }).catch(() => {});
     return () => {
       panelMountedRef.current = false;
+      cliInstallTrackerRef.current?.stop();
+      cliInstallTrackerRef.current = null;
       panelAbortRef.current?.abort();
       sharedQuotaListeners.delete(onSharedQuota);
       quotaStore.usageResetListeners.delete(onUsageReset);
@@ -251,12 +396,31 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
       key === "installCli" ||
       key === "submit";
     const mutationToken = isAccountOrAuthMutation ? beginSharedMutation() : null;
+    // beginSharedMutation 本身会推进账号序列，从写操作开始后的序列判断安装期间是否切号。
+    const installSerial = quotaStore.sharedQuotaAccountSerial;
     setBusy(key);
     setError("");
     setNotice("");
+    let installTracker = null;
+    if (key === "installCli") {
+      cliInstallTrackerRef.current?.stop();
+      installTracker = createCliInstallTracker({ api: callApi,
+        previousOperationId: cliInstallProgress?.operationId,
+        previousRestartRequired: cliInstallProgress?.restartRequired === true,
+        onProgress: (progress) => {
+          if (panelMountedRef.current) setCliInstallProgress((current) => ({ ...progress,
+            restartRequired: progress.restartRequired || current?.restartRequired === true }));
+        },
+        onConnection: (message) => { if (panelMountedRef.current) setCliInstallConnection(message); },
+      });
+      cliInstallTrackerRef.current = installTracker;
+    }
     try {
-      const data = await callApi(path, "POST", bodyObj);
+      const data = await callApi(path, "POST", bodyObj, key === "installCli" ? { signal: panelAbortRef.current?.signal } : undefined);
       if (!panelMountedRef.current) return;
+      // 安装结果独立保留；旧账号快照仍受原有写序列和账号序列保护。
+      if (installTracker && (cliInstallTrackerRef.current !== installTracker || !installTracker.acceptPost(data))) return;
+      if (installTracker && !isCurrentQuotaResponse(installSerial, owner, data?.activeAccountId)) return;
       // 若期间底部胶囊或其他组件发起了更新的账号/认证写操作，丢弃过期响应，避免覆盖新账号 UI 与共享缓存
       if (mutationToken !== null && !isCurrentSharedMutation(mutationToken)) return;
       if (mutationToken === null && !isCurrentQuotaResponse(serial, owner, data?.activeAccountId)) return;
@@ -295,12 +459,27 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
         setQuotaSyncing(false);
       }
     } catch (err) {
+      if (installTracker) {
+        if (cliInstallTrackerRef.current !== installTracker) return;
+        const completed = await installTracker.fail(err);
+        if (cliInstallTrackerRef.current !== installTracker) return;
+        if (completed) {
+          if (panelMountedRef.current) setNotice("CLI 已安装完成，但安装响应未完整接收。请重启 DSH 后继续使用。");
+          return;
+        }
+      }
       if (panelMountedRef.current && (mutationToken === null ? serial === quotaStore.sharedQuotaAccountSerial : isCurrentSharedMutation(mutationToken))) {
         if (key === "refresh") setStatusFailed(true);
-        setError(err?.message || String(err));
+        setError(installTracker?.getError() || err?.message || String(err));
       }
     } finally {
-      if (panelMountedRef.current) setBusy("");
+      const ownsInstall = !installTracker || cliInstallTrackerRef.current === installTracker;
+      installTracker?.stop();
+      if (installTracker && ownsInstall) {
+        cliInstallTrackerRef.current = null;
+        if (panelMountedRef.current) setCliInstallConnection("");
+      }
+      if (panelMountedRef.current && ownsInstall) setBusy((current) => current === key ? "" : current);
     }
   };
 
@@ -394,11 +573,11 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
               runAction(
                 "installCli",
                 "/api/antigravity-acp/cli/install",
-                "已从 Google 官方源下载并校验安装官方 Antigravity CLI。",
+                "官方 CLI 已按 Google 官方清单校验安装完成。请重启 DSH 后继续使用。",
               ),
           },
           busy === "installCli"
-            ? "正在下载官方 CLI…"
+            ? "正在校验/更新官方 CLI…"
             : cli.compatible
               ? "安装/更新官方 CLI"
               : "安装官方 CLI",
@@ -1147,6 +1326,23 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
       ),
     );
 
+  const installView = cliInstallProgress ? cliInstallProgressView(cliInstallProgress) : null;
+  const installProgressRegion = installView && h("section", {
+    style: { ...styles.card, gap: 8 }, "aria-label": "官方 CLI 安装进度", "aria-busy": installView.running,
+  },
+    h("strong", { role: "status", "aria-live": "polite" }, installView.label),
+    (installView.running || installView.phase === "completed") && h("progress", { max: 100, ...(installView.percent === null ? {} : { value: installView.percent, "aria-valuenow": installView.percent }),
+      "aria-label": "官方 CLI 安装进度", "aria-valuemin": 0, "aria-valuemax": 100,
+      "aria-valuetext": `${installView.label}${installView.detail ? ` · ${installView.detail}` : " · 进度不确定"}`,
+      style: { width: "100%", height: 10, accentColor: theme.brandText } }),
+    installView.detail && h("span", { style: { ...styles.muted, fontVariantNumeric: "tabular-nums" } }, installView.detail),
+    installView.version && h("span", { style: styles.muted }, `版本：${installView.version}`),
+    installView.executablePath && h("span", { style: styles.codeBox }, installView.executablePath),
+    installView.error && h("div", { role: "alert", style: { color: theme.dangerText } }, installView.error),
+    cliInstallConnection && h("span", { role: "status", style: styles.muted }, cliInstallConnection),
+    installView.restartRequired && h("strong", { role: "alert", style: { color: theme.brandText } },
+      "请重启 DSH 后继续使用。刷新浏览器页面不会重启 DSH。"));
+
   const switchTab = (nextTab) => {
     setTab(nextTab);
     setNotice("");
@@ -1174,6 +1370,7 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
         "连接与高级",
       ),
     ),
+    installProgressRegion,
     error && h("div", { style: styles.alertError, role: "alert" }, error),
     notice && !error && h("div", { role: "status", style: styles.alertInfo }, notice.message ?? notice),
     tab !== "advanced" && h("div", { style: styles.cardHeader },
@@ -1190,3 +1387,7 @@ function AntigravitySettingsPanel({ useProjection } = {}) {
 }
 
 exports.AntigravitySettingsPanel = AntigravitySettingsPanel;
+exports.normalizeCliInstallProgress = normalizeCliInstallProgress;
+exports.restoreCliInstallReminder = restoreCliInstallReminder;
+exports.cliInstallProgressView = cliInstallProgressView;
+exports.createCliInstallTracker = createCliInstallTracker;

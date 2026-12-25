@@ -1,10 +1,12 @@
-# Antigravity ACP (v0.9.3)
+# Antigravity ACP (v0.9.4)
+
+> 0.9.4 retains the reviewed Beta.7 runtime. On a resume-capable CLI, switching beyond four warm sessions can retain up to eight RAM-only recovery entries for one hour (512 KiB serialized total). Restoring an entry still takes time and does not guarantee a cache hit. Today’s cache hit rate is input-weighted across valid readings only. Legacy and unreported samples are not counted as zero.
 
 [中文](README.md) · [Changes](CHANGELOG.md) · [Notices](NOTICE.md) · [Report an issue](SUPPORT.md)
 
 This community plugin connects DeepSeek Harness (DSH) to the official Antigravity CLI for chat, images, session reuse and usage reporting. It is not a Google or DSH product. The CLI runs locally, but messages, images, context and tool results may reach a remote model service. Session reuse does not guarantee a cache hit or faster replies.
 
-Version 0.9.3 prioritizes foreground turns and distinguishes direct-only searches from recursive matches. Recognized tool opt-outs suppress optional examples without changing permissions. Automatic title usage is included in account totals.
+This release prioritizes foreground turns and distinguishes direct-only searches from recursive matches. Recognized tool opt-outs suppress optional examples without changing permissions. Automatic title usage is included in account totals.
 
 ## Installation and first use
 

@@ -13,6 +13,8 @@ test('upgrade: every indexed old version and the 0.8.0 tag have a pinned baselin
     if (/^0\.[78]\./u.test(v.version)) assert.match(baselineVersions[v.version], /^[a-f0-9]{40}$/u);
   }
   assert.ok(baselineVersions['0.8.0']);
+  assert.equal(checkRollback('0.9.3'), '0.9.3');
+  assert.equal(baselineVersions['0.9.3'], 'bcb1336296fad7bdef9ebf5c6671abfc47878ab0');
 });
 test('upgrade: sync, flush and dispose stores use the right persistence contract', () => {
   for (const [versions, expected] of [
@@ -97,7 +99,7 @@ test('upgrade: old 0.7 sources are upgradeable but not lossless rollback targets
 });
 test('upgrade: only known preference-compatible rollback targets are accepted', () => {
   for (const v of ['0.8.0', '0.8.1', '0.8.2', '0.9.1-beta.1', '0.9.2-beta.2', '0.9.2-beta.3', '0.9.3-beta.1', '0.9.3-beta.2', '0.9.3-beta.3', '0.9.3-beta.4', '0.9.3-beta.5', '0.9.3-beta.6', '0.9.3-beta.7', '0.9.3-beta.8', '0.9.3-beta.9', '0.9.3-beta.10', '0.9.3-beta.11', '0.9.3-beta.12', '0.9.3-beta.13', '0.9.3-beta.14', '0.9.3-beta.15', '0.9.3-rc.1', '0.9.3-rc.2', '0.9.3-rc.3', '0.9.3-rc.4', '0.9.3-rc.5', '0.9.3-rc.6', '0.9.3-rc.7', '0.9.3-rc.8']) assert.equal(checkRollback(v), v);
-  for (const v of ['', 'latest', '0.7.1', '0.9.2', '0.9.3', '1.0.0', 'constructor']) {
+  for (const v of ['', 'latest', '0.7.1', '0.9.2', '0.9.4', '1.0.0', 'constructor']) {
     assert.throws(() => checkRollback(v), /Unverified/u);
   }
 });
